@@ -46,6 +46,11 @@ interface IWaitingTaskInfo {
     rejects?: Function[];
 }
 
+interface IManagedOperationContext {
+    active: boolean;
+    pending: Set<Promise<unknown>>;
+}
+
 /**
  * 总管理器，管理整个资源进程的启动流程、以及一些子管理器的启动流程
  */
@@ -73,6 +78,7 @@ class AssetDBManager extends EventEmitter {
     private waitingRefreshAsset: string[] = [];
     private pendingAutoRefreshWaiters: Array<{ resolve: (value: boolean) => void; reject: (error: unknown) => void }> = [];
     private autoRefreshTimer?: NodeJS.Timeout;
+    private readonly refreshTask = () => this._refresh();
     private get assetBusy() {
         return this.assetBusyTask.size > 0;
     }
@@ -81,7 +87,7 @@ class AssetDBManager extends EventEmitter {
     private pluginManager = pluginManager;
     private assetHandlerManager = assetHandlerManager;
     private operationTail: Promise<unknown> = Promise.resolve();
-    private operationContext = new AsyncLocalStorage<{ active: boolean }>();
+    private operationContext = new AsyncLocalStorage<IManagedOperationContext>();
     private pendingManagedTaskCount = 0;
     private pendingWaitingTaskCount = 0;
 
@@ -364,7 +370,11 @@ class AssetDBManager extends EventEmitter {
      * @param name 
      */
     public async _startDB(name: string) {
-        if (this.ready && !this.operationContext.getStore()?.active) return this.addTask(this._startDB.bind(this), [name]);
+        if (this.ready) return this.addTask(this._startDBManaged.bind(this), [name]);
+        return this._startDBManaged(name);
+    }
+
+    private async _startDBManaged(name: string) {
         const db = this.assetDBMap[name];
         newConsole.trackTimeStart(`asset-db:worker-startup-database[${db.options.name}]`);
         newConsole.trackMemoryStart(`asset-db:worker-startup-database[${db.options.name}]`);
@@ -396,9 +406,11 @@ class AssetDBManager extends EventEmitter {
      * 添加某个 asset db
      */
     async addDB(info: AssetDBRegisterInfo) {
-        if (this.ready && !this.operationContext.getStore()?.active) {
-            return this.addTask(this.addDB.bind(this), [info]);
-        }
+        if (this.ready) return this.addTask(this._addDBManaged.bind(this), [info]);
+        return this._addDBManaged(info);
+    }
+
+    private async _addDBManaged(info: AssetDBRegisterInfo) {
         const previousDB = this.assetDBMap[info.name];
         const previousInfo = this.assetDBInfo[info.name];
         const registerInfo = patchAssetDBInfo(info);
@@ -495,26 +507,25 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     async refresh() {
-        if (this.operationContext.getStore()?.active) return await this._refresh();
+        if (this.operationContext.getStore()?.active) return this.addTask(this.refreshTask, []);
         if (!this.ready) {
             return;
         }
-        if (this.state !== 'free' || this.isPause || this.assetBusy) {
-            if (this.isPause) {
-                console.log(i18n.t('assets.asset_d_b_pause_tips',
-                    { operate: 'refresh' }
-                ));
-            }
-            return new Promise((resolve, reject) => {
-                this._addTaskToQueue({
-                    func: this._refresh.bind(this),
-                    args: [],
-                    resolve,
-                    reject
-                });
-            });
+        if (this.isPause) {
+            console.log(i18n.t('assets.asset_d_b_pause_tips',
+                { operate: 'refresh' }
+            ));
         }
-        return await this.runManagedTask(this._refresh.bind(this), []);
+        // A preceding tail item may start resource work after this request was
+        // accepted. The waiting path rechecks that policy when this item runs.
+        return new Promise((resolve, reject) => {
+            this._addTaskToQueue({
+                func: this.refreshTask,
+                args: [],
+                resolve,
+                reject,
+            });
+        });
     }
 
     /** The protocol layer owns request deduplication and runtime identity. */
@@ -617,10 +628,24 @@ class AssetDBManager extends EventEmitter {
         return true;
     }
 
-    async addTask(func: Function, args: any[]): Promise<any> {
+    addTask(func: Function, args: any[]): Promise<any> {
         // Nested work (notably refresh's awaited lazy parent refresh) belongs to
-        // the same operation; independent HTTP requests must wait for its tail.
-        if (this.operationContext.getStore()?.active) return await func(...args);
+        // the same operation. Event listeners also inherit this context, so the
+        // outer boundary must include child writes even when a listener omits await.
+        const context = this.operationContext.getStore();
+        if (context?.active) {
+            let result: Promise<any>;
+            try { result = Promise.resolve(func(...args)); }
+            catch (error) { result = Promise.reject(error); }
+            context.pending.add(result);
+            void result.then(() => {
+                context.pending.delete(result);
+            }, (error) => {
+                context.pending.delete(result);
+                console.error(`Nested AssetDB task failed (${func.name || 'anonymous'}).`, error);
+            });
+            return result;
+        }
         if (this.isPause || this.state === 'busy') {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
@@ -634,16 +659,26 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await this.runManagedTask(func, args);
+        return this.runManagedTask(func, args);
     }
 
     private runManagedTask(func: Function, args: any[]): Promise<any> {
         this.pendingManagedTaskCount++;
         const result = this.operationTail.then(() => {
-            const context = { active: true };
+            const context: IManagedOperationContext = { active: true, pending: new Set() };
             return this.operationContext.run(context, async () => {
-                try { return await func(...args); }
-                finally { context.active = false; }
+                let value: any;
+                let failed = false;
+                let failure: unknown;
+                try { value = await func(...args); }
+                catch (error) { failed = true; failure = error; }
+                try {
+                    // A child may start more managed work before it settles.
+                    // Keep the context live until that complete write tree ends.
+                    while (context.pending.size) await Promise.allSettled(Array.from(context.pending));
+                } finally { context.active = false; }
+                if (failed) throw failure;
+                return value;
             });
         });
         const settled = result.finally(() => { this.pendingManagedTaskCount--; });
@@ -708,34 +743,51 @@ class AssetDBManager extends EventEmitter {
         const lastWaitingQueue: IWaitingTaskInfo[] = [];
         // 当同时有资源操作与整体的检查刷新任务时，优先执行资源操作任务
         waitingTaskQueue = waitingTaskQueue.filter((task) => {
-            if (!this.assetBusy || (this.assetBusy && task.func.name !== '_refresh')) {
+            if (!this.assetBusy || !this.isRefreshTask(task)) {
                 return true;
             }
             lastWaitingQueue.push(task);
             return false;
         });
         this.waitingTaskQueue = lastWaitingQueue;
-        for (let index = 0; index < waitingTaskQueue.length; index++) {
-            const task = waitingTaskQueue[index];
-            if (task.func.name === '_refresh' && this.assetBusy) {
+        const pendingTasks: Promise<void>[] = [];
+        for (const task of waitingTaskQueue) {
+            if (this.isRefreshTask(task) && this.assetBusy) {
                 // This task is still waiting, so its readonly busy count remains.
                 this.waitingTaskQueue.push(task);
                 continue;
             }
-            try {
-                const res = await this.runManagedTask(task.func, task.args);
+            // Attach the whole waiting batch before yielding; otherwise a new
+            // request can pass older tasks while the first batch item is running.
+            let deferredRefresh = false;
+            const result = this.runManagedTask(async () => {
+                if (this.isRefreshTask(task) && this.assetBusy) {
+                    this.waitingTaskQueue.push(task);
+                    deferredRefresh = true;
+                    return;
+                }
+                return task.func(...task.args);
+            }, []);
+            pendingTasks.push(result.then((res) => {
+                if (deferredRefresh) return;
                 task.resolves?.forEach((resolve) => resolve(res));
-            } catch (error) {
+            }, (error) => {
                 console.warn(error);
                 if (task.rejects) {
                     task.rejects.forEach((reject) => reject(error));
                 }
-            } finally {
-                this.pendingWaitingTaskCount--;
-            }
+            }).finally(() => {
+                if (!deferredRefresh) this.pendingWaitingTaskCount--;
+            }));
         }
 
+        await Promise.all(pendingTasks);
+
         // 当前 step 的处理任务完成即可结束，剩余任务会在下一次 step 中处理
+    }
+
+    private isRefreshTask(task: IWaitingTaskInfo): boolean {
+        return task.func === this.refreshTask;
     }
 
     /**

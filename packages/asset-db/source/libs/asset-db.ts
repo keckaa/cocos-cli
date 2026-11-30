@@ -209,16 +209,18 @@ export class AssetDB extends EventEmitter {
             let associated = queryAsset(file);
             if (!associated) continue;
             while (associated.parent) associated = associated.parent;
-            if (associated._assetDB !== this) throw new Error('External preparation cannot import a dependent asset in another database');
-            const root = associated as Asset;
-            if (isExternalSnapshotScript(root.source)) continue;
-            if (this._externalScheduledAssets.has(root)) continue;
-            this._externalScheduledAssets.add(root);
-            this.infoManager.invalidateConsumed(root.source);
-            root.init = false;
-            root.action = AssetActionEnum.change;
-            root.task = this.taskManager.addTask(root);
+            this.scheduleExternalDependent(associated as Asset);
         }
+    }
+
+    private scheduleExternalDependent(root: Asset) {
+        if (root._assetDB !== this) throw new Error('External preparation cannot import a dependent asset in another database');
+        if (isExternalSnapshotScript(root.source) || this._externalScheduledAssets.has(root)) return;
+        this._externalScheduledAssets.add(root);
+        this.infoManager.invalidateConsumed(root.source);
+        root.init = false;
+        root.action = AssetActionEnum.change;
+        root.task = this.taskManager.addTask(root);
     }
 
     get assetProgressInfo() {
@@ -1013,6 +1015,23 @@ export class AssetDB extends EventEmitter {
             const oldByUuid = new Map<string, Asset>();
             for (const asset of oldAssets) oldByUuid.set(asset.uuid, asset);
             const counts = { added: 0, changed: 0, moved: 0, removed: 0, unchanged: 0 };
+            const affectedDependentUuids = new Set<string>();
+            const rememberAffectedDependents = (asset: Asset | VirtualAsset) => {
+                const identities = [asset];
+                while (identities.length) {
+                    const identity = identities.pop()!;
+                    for (const file of getAssociatedAssets(identity)) {
+                        let associated = queryAsset(file);
+                        if (!associated) continue;
+                        while (associated.parent) associated = associated.parent;
+                        if (associated._assetDB !== this) {
+                            throw new Error('External preparation cannot import a dependent asset in another database');
+                        }
+                        affectedDependentUuids.add(associated.uuid);
+                    }
+                    identities.push(...Object.values(identity.subAssets));
+                }
+            };
             const canonicalMetadata = (metadata: unknown, root = true): string => {
                 const order = (value: any, isRoot: boolean): any => {
                     if (Array.isArray(value)) return value.map((item) => order(item, false));
@@ -1062,6 +1081,13 @@ export class AssetDB extends EventEmitter {
 
             // Compute all identities first. In particular, moving A over B is a move
             // of A plus a removal of B, never an opportunity to regenerate A's UUID.
+            // Capture all old path/url/UUID dependencies before any reset removes
+            // consumer edges or destroys nested subasset registrations.
+            for (const asset of oldAssets) {
+                const item = desiredUuids.get(asset.uuid);
+                if (item?.unchanged && item.old === asset) continue;
+                rememberAffectedDependents(asset);
+            }
             for (const asset of oldAssets) {
                 const item = desiredUuids.get(asset.uuid);
                 if (item?.unchanged && item.old === asset) continue;
@@ -1102,7 +1128,14 @@ export class AssetDB extends EventEmitter {
                     }
                 }
             }
-            for (const asset of oldAssets) if (!desiredUuids.has(asset.uuid)) this.importAssociated(asset);
+            // Same-UUID moves and removed subassets invalidate consumers of their
+            // old identities even when no root UUID disappeared from desiredUuids.
+            // Resolve consumers by their stable root UUID against the newly registered
+            // tree, then use the existing import queue and await the same boundary.
+            for (const uuid of affectedDependentUuids) {
+                const dependent = this.getAsset(uuid);
+                if (dependent instanceof Asset) this.scheduleExternalDependent(dependent);
+            }
             this.taskManager.start();
             await this.taskManager.waitQueue();
             if (this._externalImportErrors.length) throw this._externalImportErrors[0];

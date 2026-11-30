@@ -4,9 +4,11 @@ jest.mock('@cocos/asset-db', () => ({ AssetActionEnum: { add: 0, change: 1, dele
 jest.mock('../manager/plugin', () => ({ __esModule: true, default: {} }));
 jest.mock('../manager/asset-handler', () => ({ __esModule: true, default: {} }));
 jest.mock('../manager/filesystem', () => ({ setFileSystemProvider: jest.fn() }));
-jest.mock('../../base/console', () => ({ newConsole: {} }));
+jest.mock('../../base/console', () => ({ newConsole: {
+    trackTimeStart: jest.fn(), trackTimeEnd: jest.fn(), trackMemoryStart: jest.fn(), trackMemoryEnd: jest.fn(),
+} }));
 jest.mock('../../base/i18n', () => ({ __esModule: true, default: { t: (key: string) => key } }));
-jest.mock('../../base/utils', () => ({ __esModule: true, default: { Path: {} } }));
+jest.mock('../../base/utils', () => ({ __esModule: true, default: { Path: { normalize: (value: string) => value } } }));
 jest.mock('../asset-config', () => ({ __esModule: true, default: { data: {} } }));
 jest.mock('../../scripting', () => ({ __esModule: true, default: {} }));
 jest.mock('../utils', () => ({ decidePromiseState: jest.fn(), PROMISE_STATE: { PENDING: 'pending' } }));
@@ -56,6 +58,140 @@ describe('external snapshot manager boundary', () => {
             order.push('done');
         }, []);
         expect(order).toEqual(['outer', 'inner', 'done']);
+    });
+
+    it('waits for unawaited event writes before reporting idle or starting preparation', async () => {
+        const childEntered = deferred();
+        const outerBodyFinished = deferred();
+        const finishChild = deferred();
+        const order: string[] = [];
+        let child!: Promise<unknown>;
+        manager.on('managed-write-event', () => {
+            child = manager.addTask(async () => {
+                order.push('child-start');
+                childEntered.resolve();
+                await finishChild.promise;
+                order.push('child-end');
+            }, []);
+        });
+        manager.assetDBMap.assets = { prepareExternalSnapshot: async () => { order.push('prepare'); return {}; } };
+
+        const outer = manager.addTask(async () => {
+            manager.emit('managed-write-event');
+            order.push('outer-end');
+            outerBodyFinished.resolve();
+        }, []);
+        await childEntered.promise;
+        await outerBodyFinished.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(manager.hasPendingManagedTasks()).toBe(true);
+        const prepare = manager.prepareExternalSnapshot({});
+        expect(manager.hasPendingManagedTasks()).toBe(true);
+        expect(order).toEqual(['child-start', 'outer-end']);
+
+        finishChild.resolve();
+        await Promise.all([outer, child, prepare]);
+        expect(order).toEqual(['child-start', 'outer-end', 'child-end', 'prepare']);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
+    });
+
+    it('handles an unawaited event-write rejection and releases the queue', async () => {
+        const expectedError = new Error('event write failed');
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+        const loggedError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            manager.on('managed-failing-write-event', () => {
+                void manager.addTask(async () => { throw expectedError; }, []);
+            });
+            manager.assetDBMap.assets = { prepareExternalSnapshot: jest.fn().mockResolvedValue({ generation: 1 }) };
+            const outer = manager.addTask(async () => { manager.emit('managed-failing-write-event'); }, []);
+            const prepare = manager.prepareExternalSnapshot({});
+
+            await expect(outer).resolves.toBeUndefined();
+            await expect(prepare).resolves.toEqual({ generation: 1 });
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(unhandled).toEqual([]);
+            expect(loggedError).toHaveBeenCalledWith(expect.stringContaining('Nested AssetDB task failed'), expectedError);
+            expect(manager.hasPendingManagedTasks()).toBe(false);
+        } finally {
+            process.removeListener('unhandledRejection', onUnhandled);
+            loggedError.mockRestore();
+        }
+    });
+
+    it('preserves recovery from an awaited and caught nested failure', async () => {
+        const expectedError = new Error('recoverable nested write');
+        const loggedError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            await expect(manager.addTask(async () => {
+                try { await manager.addTask(async () => { throw expectedError; }, []); }
+                catch (error) { expect(error).toBe(expectedError); }
+                return 'recovered';
+            }, [])).resolves.toBe('recovered');
+            expect(manager.hasPendingManagedTasks()).toBe(false);
+        } finally { loggedError.mockRestore(); }
+    });
+
+    it.each(['refresh', '_startDB', 'addDB'])('tracks an unawaited ready-manager %s invoked by an event', async (method) => {
+        const entered = deferred();
+        const finish = deferred();
+        const order: string[] = [];
+        const body = async () => { entered.resolve(); await finish.promise; order.push('child-end'); };
+        let args: unknown[] = [];
+        if (method === 'refresh') {
+            manager._refresh = body;
+        } else if (method === '_startDB') {
+            manager.assetDBMap.custom = { options: { name: 'custom' }, start: body };
+            manager.assetDBInfo.custom = { name: 'custom' };
+            args = ['custom'];
+        } else {
+            manager.startDB = body;
+            args = [{ name: 'custom', target: '/fixture/custom', temp: '/fixture/temp', library: '/fixture/library' }];
+        }
+        manager.assetDBMap.assets = { prepareExternalSnapshot: async () => { order.push('prepare'); return {}; } };
+        let child!: Promise<unknown>;
+        manager.on('manager-write-event', () => { child = manager[method](...args); });
+        const outer = manager.addTask(async () => { manager.emit('manager-write-event'); }, []);
+        await entered.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(manager.hasPendingManagedTasks()).toBe(true);
+        const preparing = manager.prepareExternalSnapshot({});
+        await Promise.resolve();
+        expect(order).toEqual([]);
+        finish.resolve();
+        await Promise.all([outer, child, preparing]);
+        expect(order).toEqual(['child-end', 'prepare']);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
+    });
+
+    it('waits for running child writes even when the outer operation fails', async () => {
+        const finishChild = deferred();
+        const childEntered = deferred();
+        const expectedError = new Error('outer failed');
+        const order: string[] = [];
+        let child!: Promise<unknown>;
+        manager.on('managed-write-event', () => {
+            child = manager.addTask(async () => {
+                childEntered.resolve();
+                await finishChild.promise;
+                order.push('child-ended');
+            }, []);
+        });
+        manager.assetDBMap.assets = { prepareExternalSnapshot: async () => { order.push('prepare'); return {}; } };
+        const outer = manager.addTask(async () => { manager.emit('managed-write-event'); throw expectedError; }, []);
+        const outerResult = outer.then(() => undefined, (error: unknown) => error);
+        await childEntered.promise;
+        const preparing = manager.prepareExternalSnapshot({});
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(order).toEqual([]);
+        expect(manager.hasPendingManagedTasks()).toBe(true);
+        finishChild.resolve();
+        expect(await outerResult).toBe(expectedError);
+        await Promise.all([child, preparing]);
+        expect(order).toEqual(['child-ended', 'prepare']);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
     });
 
     it('keeps a request arriving while prepare runs queued instead of running it against changing mappings', async () => {
@@ -138,6 +274,70 @@ describe('external snapshot manager boundary', () => {
         await manager.step();
         await Promise.all([first, second]);
         expect(applied).toEqual([{ uuid: 'same-uuid', value: firstValue }, { uuid: 'same-uuid', value: secondValue }]);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
+    });
+
+    it('keeps the whole waiting batch ahead of writes arriving while its first task runs', async () => {
+        manager.state = 'busy';
+        const firstEntered = deferred();
+        const finishFirst = deferred();
+        const order: string[] = [];
+        const first = manager.addTask(async () => {
+            order.push('A-start');
+            firstEntered.resolve();
+            await finishFirst.promise;
+            order.push('A-end');
+        }, []);
+        const second = manager.addTask(async () => { order.push('B'); }, []);
+
+        manager.state = 'free';
+        const draining = manager.step();
+        await firstEntered.promise;
+        const third = manager.addTask(async () => { order.push('C'); }, []);
+        finishFirst.resolve();
+
+        await Promise.all([draining, first, second, third]);
+        expect(order).toEqual(['A-start', 'A-end', 'B', 'C']);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
+    });
+
+    it('defers a full refresh when an earlier batch item starts resource work', async () => {
+        manager.state = 'busy';
+        const order: string[] = [];
+        manager.assetDBMap.assets = { options: { target: '/fixture/assets' }, refresh: async () => { order.push('refresh'); } };
+        const resource = manager.addTask(async () => {
+            manager.assetBusyTask.add('ongoing-resource');
+            order.push('resource-start');
+        }, []);
+        const refresh = manager.refresh();
+        const finishResource = manager.addTask(async () => {
+            order.push('resource-end');
+            manager.assetBusyTask.delete('ongoing-resource');
+            void manager.step();
+        }, []);
+
+        manager.state = 'free';
+        await manager.step();
+        await Promise.all([resource, refresh, finishResource]);
+        expect(order).toEqual(['resource-start', 'resource-end', 'refresh']);
+        expect(manager.hasPendingManagedTasks()).toBe(false);
+    });
+
+    it('rechecks resource work for a refresh accepted before an earlier tail item starts', async () => {
+        const order: string[] = [];
+        manager.assetDBMap.assets = { options: { target: '/fixture/assets' }, refresh: async () => { order.push('refresh'); } };
+        const resource = manager.addTask(async () => {
+            manager.assetBusyTask.add('ongoing-resource');
+            order.push('resource-start');
+        }, []);
+        const refresh = manager.refresh();
+        const finishResource = manager.addTask(async () => {
+            order.push('resource-end');
+            manager.assetBusyTask.delete('ongoing-resource');
+            void manager.step();
+        }, []);
+        await Promise.all([resource, refresh, finishResource]);
+        expect(order).toEqual(['resource-start', 'resource-end', 'refresh']);
         expect(manager.hasPendingManagedTasks()).toBe(false);
     });
 

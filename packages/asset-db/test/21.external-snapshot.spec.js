@@ -7,6 +7,7 @@ const path = require('path');
 const { AssetDB } = require('../dist/libs/asset-db');
 const { Importer } = require('../dist/libs/importer');
 const { MetaManager } = require('../dist/libs/meta');
+const { queryAsset } = require('../dist/libs/manager');
 const { collectExternalSnapshot, externalSnapshotDigest } = require('../dist/libs/external-snapshot');
 
 describe('external snapshot preparation', () => {
@@ -16,6 +17,7 @@ describe('external snapshot preparation', () => {
     let compileCalls;
     let mutateDuringImport;
     let referenceImports;
+    let identityReferenceImports;
     let slowImport;
     let slowChildImport;
     const environmentDigest = 'a'.repeat(64);
@@ -69,6 +71,16 @@ describe('external snapshot preparation', () => {
             return true;
         }
     }
+    class IdentityReferenceImporter extends Importer {
+        get name() { return 'snapshot-identity-reference'; }
+        async import(asset) {
+            identityReferenceImports++;
+            const target = await fse.readFile(asset.source, 'utf8');
+            asset.depend(target);
+            await asset.saveToLibrary('.reference', queryAsset(target) ? 'registered' : 'missing');
+            return true;
+        }
+    }
     const file = (name) => path.join(root, 'assets', name);
     const addSource = async (name, content) => {
         await fse.outputFile(file(name), content);
@@ -103,11 +115,13 @@ describe('external snapshot preparation', () => {
         database.importerManager.add(ParentImporter, ['.tree']);
         database.importerManager.add(ChildImporter, []);
         database.importerManager.add(ReferenceImporter, ['.ref']);
+        database.importerManager.add(IdentityReferenceImporter, ['.iref']);
         database.importerManager.add(SlowImporter, ['.slow']);
         imports = 0;
         compileCalls = 0;
         mutateDuringImport = undefined;
         referenceImports = 0;
+        identityReferenceImports = 0;
         slowImport = undefined;
         slowChildImport = undefined;
         await database.start();
@@ -369,6 +383,53 @@ describe('external snapshot preparation', () => {
         const consumer = database.path2asset.get(file('consumer.ref'));
         expect(await fse.readFile(consumer.library + '.reference', 'utf8')).to.equal('other');
         expect(database.infoManager.get(consumer.source).consumed).to.exist;
+    });
+
+    for (const identity of ['path', 'url']) it(`invalidates dependents of a moved asset's old ${identity}`, async () => {
+        await addSource('dependency.png', 'image');
+        const target = database.path2asset.get(file('dependency.png'));
+        await addSource('consumer.iref', identity === 'path' ? target.source : target.url);
+        await prepare();
+        const previous = identityReferenceImports;
+        const metadata = await fse.readFile(file('dependency.png') + '.meta');
+        await fse.move(file('dependency.png'), file('renamed.png'));
+        await fse.move(file('dependency.png') + '.meta', file('renamed.png') + '.meta');
+        const input = await snapshot();
+        const receipt = await database.prepareExternalSnapshot(input);
+        const consumer = database.path2asset.get(file('consumer.iref'));
+        expect(identityReferenceImports).to.equal(previous + 1);
+        expect(await fse.readFile(consumer.library + '.reference', 'utf8')).to.equal('missing');
+        expect(receipt.snapshotDigest).to.equal(input.expectedSnapshotDigest);
+        expect(await fse.readFile(file('renamed.png') + '.meta')).to.deep.equal(metadata);
+        const second = await prepare();
+        expect(identityReferenceImports).to.equal(previous + 1);
+        expect(second.counts.unchanged).to.equal(2);
+    });
+
+    for (const removeParent of [false, true]) it(`invalidates child UUID dependents when ${removeParent ? 'the parent source is deleted' : 'the subasset is removed'}`, async () => {
+        await addSource('parent.tree', 'source');
+        const target = Object.values(database.path2asset.get(file('parent.tree')).subAssets)[0];
+        await addSource('consumer.iref', target.uuid);
+        await prepare();
+        const previous = identityReferenceImports;
+        if (removeParent) {
+            await fse.remove(file('parent.tree'));
+            await fse.remove(file('parent.tree') + '.meta');
+        } else {
+            await saveExternalMetadata('parent.tree', (metadata) => {
+                metadata.userData.includeChild = false;
+                metadata.subMetas = {};
+            });
+        }
+        const input = await snapshot();
+        const receipt = await database.prepareExternalSnapshot(input);
+        const consumer = database.path2asset.get(file('consumer.iref'));
+        expect(database.getAsset(target.uuid)).to.equal(null);
+        expect(identityReferenceImports).to.equal(previous + 1);
+        expect(await fse.readFile(consumer.library + '.reference', 'utf8')).to.equal('missing');
+        expect(receipt.snapshotDigest).to.equal(input.expectedSnapshotDigest);
+        await prepare();
+        expect(identityReferenceImports).to.equal(previous + 1);
     });
 
     it('registers current script identities without invoking script compilation', async () => {
