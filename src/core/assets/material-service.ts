@@ -120,6 +120,11 @@ async function readMaterialSource(asset: IAsset, assetInfo: IAssetInfo): Promise
 }
 
 export async function saveMaterial(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_saveMaterialManaged, [uuidOrUrlOrPath, dump]);
+}
+
+async function _saveMaterialManaged(uuidOrUrlOrPath: string, dump: MaterialDump): Promise<void> {
     const { asset } = resolveMaterialAsset(uuidOrUrlOrPath);
     const serialized = await decodeMaterial(dump);
     await assetOperation.saveAsset(asset.uuid, formatSerializedContent(serialized));

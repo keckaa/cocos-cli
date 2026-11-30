@@ -140,10 +140,35 @@ export function completionMeta(meta: any): Meta {
     return meta;
 }
 
+/** Strict external inputs must not be silently completed into a different saved identity. */
+export function validateExternalMetadata(json: any, path: string, expectedUuid?: string, identities = new Set<string>()): void {
+    const uuid = json && json.uuid;
+    if (!json || typeof json !== 'object' || Array.isArray(json) || typeof uuid !== 'string'
+        || (!expectedUuid && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(uuid))
+        || (expectedUuid && uuid !== expectedUuid) || identities.has(uuid)
+        || typeof json.ver !== 'string' || !json.ver || typeof json.importer !== 'string' || !json.importer
+        || typeof json.imported !== 'boolean' || !Array.isArray(json.files) || json.files.some((file) => typeof file !== 'string')
+        || !json.userData || typeof json.userData !== 'object' || Array.isArray(json.userData)
+        || !json.subMetas || typeof json.subMetas !== 'object' || Array.isArray(json.subMetas)) {
+        throw new Error(`Invalid external snapshot metadata: ${path}`);
+    }
+    identities.add(uuid);
+    for (const key of Object.keys(json.subMetas)) {
+        const child = json.subMetas[key];
+        if (!key || key.includes('@') || !child || child.id !== key || typeof child.name !== 'string' || !child.name) {
+            throw new Error(`Invalid external snapshot subasset identity: ${path}@${key}`);
+        }
+        validateExternalMetadata(child, `${path}@${key}`, `${uuid}@${key}`, identities);
+    }
+}
+
 export class MetaManager {
 
     // 资源与 meta 的映射列表
     path2meta: { [index: string]: MetaInfo } = createPathRecord<MetaInfo>();
+    /** External snapshot preparation may import data but may not rewrite existing Git-owned sidecars. */
+    strictExternalSnapshot = false;
+    strictExternalGeneratedMetadata = new Set<string>();
     private console: CustomConsole;
     constructor(customConsole: CustomConsole) {
         this.console = customConsole || console;
@@ -155,6 +180,22 @@ export class MetaManager {
      */
     destroy() {
         this.path2meta = createPathRecord<MetaInfo>();
+    }
+
+    /** External snapshots replace the entire saved tree; copyMeta intentionally merges subMetas. */
+    replaceFromDisk(path: string): MetaInfo {
+        const text = readFileSync(path, 'utf8');
+        const json = JSON.parse(text);
+        validateExternalMetadata(json, path);
+        const backup = JSON.stringify(json);
+        const info: MetaInfo = { json: completionMeta(json), backup, EOL: /\r\n/.test(text) ? '\r\n' : '\n' };
+        this.path2meta[path] = info;
+        return info;
+    }
+
+    /** Forget a stale registration without deleting a Git-owned sidecar on disk. */
+    forget(path: string) {
+        delete this.path2meta[path];
     }
 
     /**
@@ -223,6 +264,9 @@ export class MetaManager {
         const str = JSON.stringify(item.json);
         if (str === item.backup && await fsExists(path)) {
             return;
+        }
+        if (this.strictExternalSnapshot && !this.strictExternalGeneratedMetadata.has(path) && await fsExists(path)) {
+            throw new Error(`External snapshot preparation refuses to rewrite existing metadata: ${path}`);
         }
 
         await fsWriteFile(path, serializeJSON(this.path2meta[path].json, this.path2meta[path].EOL), options);

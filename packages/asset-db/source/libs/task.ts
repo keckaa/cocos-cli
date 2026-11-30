@@ -12,6 +12,20 @@ import { importAssociatedAssets } from './manager';
 
 const TIMEOUT = 1000 * 60 * 8;
 
+/** A timeout is diagnostic: callback settlement cannot cancel an importer already writing. */
+async function importExternalSnapshotAsset(database: AssetDB, asset: Asset | VirtualAsset, importer: Importer): Promise<unknown> {
+    const diagnosticCallback = () => undefined;
+    const timer = setTimeout(() => {
+        try {
+            database.emit('unresponsive', asset, { resolve: diagnosticCallback, reject: diagnosticCallback });
+        } catch (error) {
+            database.console.error(error);
+        }
+    }, TIMEOUT);
+    try { return await importer.import(asset); }
+    finally { clearTimeout(timer); }
+}
+
 /**
  * 任务基础类型
  */
@@ -119,6 +133,8 @@ export class ImportTask extends Task {
         } catch (error) {
             console.error(`Exec afterSubAssetsImport hook failed: {asset[${asset.source}](${asset.uuid})}`);
             console.error(error);
+            asset.importError = error;
+            asset.invalid = true;
         }
 
         subAssetMap.forEach((subAsset, name) => {
@@ -212,7 +228,9 @@ export class ImportTask extends Task {
 
                 asset.meta.importer = importer.name;
 
-                const result = await new Promise((resolve, reject) => {
+                const result = await (database.externalSnapshotPreparationActive
+                    ? importExternalSnapshotAsset(database, asset, importer)
+                    : new Promise((resolve, reject) => {
                     // 超时控制
                     const timer = setTimeout(() => {
                         asset._assetDB.emit('unresponsive', asset, {
@@ -228,7 +246,7 @@ export class ImportTask extends Task {
                         clearTimeout(timer);
                         reject(error);
                     });
-                });
+                }));
 
                 // 导入流程需要确保里面的文件存储正常执行
                 if (result === false) {
@@ -333,7 +351,9 @@ export class ImportTask extends Task {
 
                 asset.meta.importer = importer.name;
 
-                const result = await new Promise((resolve, reject) => {
+                const result = await (database.externalSnapshotPreparationActive
+                    ? importExternalSnapshotAsset(database, asset, importer)
+                    : new Promise((resolve, reject) => {
                     async function onTimer() {
                         // 如果资源在导入过程中被标记为能被唤醒，则重新计时
                         if (importer.checkAwake && (await importer.checkAwake(asset)) === true) {
@@ -356,7 +376,7 @@ export class ImportTask extends Task {
                         clearTimeout(timer);
                         reject(error);
                     });
-                });
+                }));
 
                 // 导入流程需要确保里面的文件存储正常执行
                 if (result === false) {

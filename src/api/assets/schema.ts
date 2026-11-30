@@ -1,8 +1,18 @@
 import { z } from 'zod';
 import { ASSET_HANDLER_TYPES, SUPPORT_CREATE_TYPES } from '../../core/assets/@types/interface';
 import { SchemaUrlOrUUID, SchemaUUIDOrPath, SchemaUrlOrUUIDOrPath, SchemaUrlOrPath } from '../base/schema-identifier';
+import { ExternalSnapshotSchema, ExternalSnapshotExpectedSchema, ExternalSnapshotReceiptSchema } from '../../mcp/external-snapshot';
 
 export { SchemaUrlOrUUIDOrPath };
+export { ExternalSnapshotSchema as SchemaExternalSnapshot, ExternalSnapshotExpectedSchema as SchemaExternalSnapshotExpected };
+
+export const SchemaExternalSnapshotReceipt = ExternalSnapshotReceiptSchema;
+export const SchemaExternalSnapshotState = z.object({
+    schemaVersion: z.literal(1), projectRoot: z.string().min(1), instanceId: z.string().uuid(), activeRequestId: z.string().uuid().nullable(),
+    mutationQueueBusy: z.boolean(),
+    status: z.enum(['idle', 'running', 'completed', 'failed', 'unknown']), requestId: z.string().uuid().optional(),
+    receipt: SchemaExternalSnapshotReceipt.optional(), error: z.string().max(1000).optional(),
+}).strict();
 
 // Basic type definitions // 基础类型定义
 export const SchemaDirOrDbPath = z.string().min(1).describe('Asset address, can be a file system path or a db:// protocol path'); // 资源地址，可以是文件系统路径或 db:// 协议路径

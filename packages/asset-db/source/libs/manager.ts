@@ -389,6 +389,7 @@ export function recursiveCheckAssociatedAssets(fileOrUuidOrUrl: string, asset: A
  * @param asset
  */
 export function importAssociatedAssets(database: AssetDB, asset: Asset | VirtualAsset) {
+    if (database.scheduleExternalAssociatedAssets(asset)) return;
     // 触发依赖这个资源的额其他资源自动重新导入
     // 但是这个重新导入其他资源的流程就不需要等待勒
     const files: string[] = getAssociatedAssets(asset)

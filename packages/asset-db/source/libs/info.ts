@@ -17,6 +17,15 @@ export interface SimpleInfo {
 
     // 资源文件才会有这两个数据
     uuid?: string;
+    /** A successful import (or explicit script registration), never merely an observed mtime. */
+    consumed?: ConsumedAssetInput;
+}
+
+export interface ConsumedAssetInput {
+    sourceSha256?: string;
+    metaSha256: string;
+    environmentDigest: string;
+    registrationOnly: boolean;
 }
 
 export interface MissingAssetInfo {
@@ -253,6 +262,21 @@ export class InfoManager {
      */
     get(path: string) {
         return this.recordInfo.map[path] || null;
+    }
+
+    setConsumed(path: string, consumed: ConsumedAssetInput) {
+        const info = this.recordInfo.map[path];
+        if (!info) throw new Error(`Cannot certify an unregistered asset input: ${path}`);
+        info.consumed = { ...consumed };
+        this.save();
+    }
+
+    invalidateConsumed(path: string) {
+        const info = this.recordInfo.map[path];
+        if (info && info.consumed) {
+            delete info.consumed;
+            this.save();
+        }
     }
 
     /**

@@ -88,6 +88,14 @@ export async function saveSerializedData(
     uuidOrUrlOrPath: string,
     patch: SerializedAssetPatch,
 ): Promise<SerializedAssetQueryResult> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_saveSerializedDataManaged, [uuidOrUrlOrPath, patch]);
+}
+
+async function _saveSerializedDataManaged(
+    uuidOrUrlOrPath: string,
+    patch: SerializedAssetPatch,
+): Promise<SerializedAssetQueryResult> {
     const { asset, assetInfo } = resolveSerializedAsset(uuidOrUrlOrPath);
     const instance = await loadSerializedAssetInstance(asset);
     let normalizedInstance = instance;

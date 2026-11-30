@@ -368,6 +368,18 @@ class AnimationGraphAssetService {
         expected: AnimationGraphExpectedVersion,
         sourceId?: string,
     ): Promise<AnimationGraphSnapshot> {
+        // Generic asset writes use manager -> graph queue order. Acquire that
+        // same outer queue before the document queue to avoid graph-save vs
+        // move/copy deadlocks while still protecting the complete disk write.
+        const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+        return assetDBManager.addTask(this._saveManaged.bind(this), [uuidOrUrlOrPath, expected, sourceId]);
+    }
+
+    private async _saveManaged(
+        uuidOrUrlOrPath: string,
+        expected: AnimationGraphExpectedVersion,
+        sourceId?: string,
+    ): Promise<AnimationGraphSnapshot> {
         const asset = this._queryAnimationGraphAsset(uuidOrUrlOrPath);
         return this._enqueue(asset.uuid, async () => {
             const document = await this._getOrLoad(asset);

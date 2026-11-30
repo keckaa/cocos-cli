@@ -1,20 +1,20 @@
 
 'use strict';
 
-import { Stats, stat, statSync, existsSync, readdir, remove, writeJSON, readJSON } from 'fs-extra';
-import { join, normalize, dirname, sep, basename, extname, relative } from 'path';
+import { Stats, stat, statSync, existsSync, readdir, remove, writeJSON, readJSON, readFileSync, realpath } from 'fs-extra';
+import { join, normalize, dirname, sep, basename, extname, relative, resolve } from 'path';
 import { EventEmitter } from 'events';
 import { v4 } from 'node-uuid';
 
 import { ImporterManager, DefaultImporter } from './importer';
 import { Asset, VirtualAsset, AssetActionEnum } from './asset';
 import { absolutePath, isSubPath, compareVersion } from './utils';
-import { MetaManager } from './meta';
+import { MetaManager, validateExternalMetadata } from './meta';
 import { InfoManager, SimpleInfo } from './info';
 import { TASK_MAP } from './task';
 import { DependencyManager } from './dependency';
 import { DataManager } from './data';
-import { importAssociatedAssets, map } from './manager';
+import { getAssociatedAssets, importAssociatedAssets, map, queryAsset } from './manager';
 
 import { ParallelQueue } from 'workflow-extra';
 import fg from 'fast-glob';
@@ -29,6 +29,10 @@ import {
     PathSet,
     resolveRealPathCase,
 } from './path-identity';
+import {
+    collectExternalSnapshot, externalSnapshotDigest, isExternalSnapshotScript, normalizeExternalSnapshotEntries,
+    ExternalSnapshotEntry, ExternalSnapshotInput, ExternalSnapshotReceipt,
+} from './external-snapshot';
 
 export { map } from './manager';
 
@@ -178,6 +182,44 @@ export class AssetDB extends EventEmitter {
     _lock: boolean = false;
     _waitLockHandler: Function[] = [];
     cachePath: string;
+    private _externalPrepareTail: Promise<unknown> = Promise.resolve();
+    private _externalSnapshotActive = false;
+    private _externalSnapshotGeneration = 0;
+    private _externalScheduledAssets = new Set<Asset>();
+    private _externalImportErrors: unknown[] = [];
+
+    get externalSnapshotPreparationActive(): boolean {
+        return this._externalSnapshotActive;
+    }
+
+    public scheduleExternalAssociatedAssets(asset: Asset | VirtualAsset): boolean {
+        if (!this._externalSnapshotActive) return false;
+        this.importAssociated(asset);
+        return true;
+    }
+
+    private importAssociated(asset: Asset | VirtualAsset) {
+        if (!this._externalSnapshotActive) {
+            importAssociatedAssets(this, asset);
+            return;
+        }
+        // The normal helper starts unawaited reimport() calls. During preparation
+        // dependencies must instead join this same queue and completion boundary.
+        for (const file of getAssociatedAssets(asset)) {
+            let associated = queryAsset(file);
+            if (!associated) continue;
+            while (associated.parent) associated = associated.parent;
+            if (associated._assetDB !== this) throw new Error('External preparation cannot import a dependent asset in another database');
+            const root = associated as Asset;
+            if (isExternalSnapshotScript(root.source)) continue;
+            if (this._externalScheduledAssets.has(root)) continue;
+            this._externalScheduledAssets.add(root);
+            this.infoManager.invalidateConsumed(root.source);
+            root.init = false;
+            root.action = AssetActionEnum.change;
+            root.task = this.taskManager.addTask(root);
+        }
+    }
 
     get assetProgressInfo() {
         return {
@@ -248,6 +290,16 @@ export class AssetDB extends EventEmitter {
 
         // 启动数据库内置的各个管理器管理器
         this.taskManager = new ParallelQueue(async (asset) => {
+            try {
+            this._externalSnapshotGeneration++;
+            if (asset.action !== AssetActionEnum.none && asset instanceof Asset) this.infoManager.invalidateConsumed(asset.source);
+            // A resource-only preparation must never enter the CLI script compiler,
+            // including through an associated-asset dependency task.
+            if (this._externalSnapshotActive && isExternalSnapshotScript(asset.source)) {
+                asset.init = false;
+                asset.action = AssetActionEnum.none;
+                return true;
+            }
             const importer = await this.importerManager.find(asset);
             if (
                 !importer ||
@@ -278,7 +330,7 @@ export class AssetDB extends EventEmitter {
                         const assetStats = statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
-                    importAssociatedAssets(this, asset);
+                    this.importAssociated(asset);
                     // this.emit('added', asset);
                     break;
                 }
@@ -293,7 +345,7 @@ export class AssetDB extends EventEmitter {
                         const assetStats = statSync(asset.source);
                         this.infoManager.add(asset.source, assetStats.mtimeMs, asset.uuid);
                     }
-                    importAssociatedAssets(this, asset);
+                    this.importAssociated(asset);
                     // this.emit('changed', asset);
                     break;
                 }
@@ -307,12 +359,13 @@ export class AssetDB extends EventEmitter {
                         this.infoManager.remove(asset.source);
                         this.infoManager.remove(metaFile);
                     }
-                    importAssociatedAssets(this, asset);
+                    this.importAssociated(asset);
                     // this.emit('deleted', asset);
                     break;
                 }
                 case AssetActionEnum.none: {
                     if (await TASK_MAP.import.exec(this, asset, importer, false)) {
+                        if (asset instanceof Asset) this.infoManager.invalidateConsumed(asset.source);
                         await asset.save();
                     }
                     break;
@@ -324,6 +377,10 @@ export class AssetDB extends EventEmitter {
             }
             asset.action = AssetActionEnum.none;
             return true;
+            } catch (error) {
+                if (this._externalSnapshotActive) this._externalImportErrors.push(error);
+                throw error;
+            }
         }, this.options.importConcurrency || 5);
 
         // 全局可用的系统相关的管理器
@@ -590,10 +647,15 @@ export class AssetDB extends EventEmitter {
      * @param fileOrUUID
      */
     async reimport(fileOrUUID: string) {
+        if (this._externalSnapshotActive) throw new Error('AssetDB external snapshot preparation is in progress');
+        this._externalSnapshotGeneration++;
         const asset: Asset | VirtualAsset | null = this.path2asset.get(fileOrUUID) || this.getAsset(fileOrUUID);
         if (!asset) {
             return null;
         }
+        let rootAsset = asset;
+        while (rootAsset.parent) rootAsset = rootAsset.parent;
+        this.infoManager.invalidateConsumed(rootAsset.source);
 
         // 暂时使用开关控制
         if (this.options.flags && this.options.flags.reimportCheck && !asset._lock && asset.action !== AssetActionEnum.none) {
@@ -643,6 +705,8 @@ export class AssetDB extends EventEmitter {
      * @returns {number} 刷新的资源个数
      */
     async refresh(path: string, options: AssetDBRefreshOptions = {}): Promise<number> {
+        if (this._externalSnapshotActive) throw new Error('AssetDB external snapshot preparation is in progress');
+        this._externalSnapshotGeneration++;
         // 如果不是绝对路径，不刷新
         if (!absolutePath(path)) {
             throw new Error(`invalid path ${path}, asset-db.refresh only support absolute path`);
@@ -860,6 +924,250 @@ export class AssetDB extends EventEmitter {
         await this.updateInfoManager();
         await this.save();
         return num;
+    }
+
+    /**
+     * Consume an externally changed source tree through the existing import queue.
+     * Unlike refresh's editor-oriented policy, this never repairs Git-owned metadata.
+     * Every call verifies actual bytes; an earlier Git diff or receipt is not a baseline.
+     */
+    prepareExternalSnapshot(input: ExternalSnapshotInput): Promise<ExternalSnapshotReceipt> {
+        const result = this._externalPrepareTail.then(() => this._prepareExternalSnapshot(input));
+        this._externalPrepareTail = result.catch(() => undefined);
+        return result;
+    }
+
+    private async _prepareExternalSnapshot(input: ExternalSnapshotInput): Promise<ExternalSnapshotReceipt> {
+        if (!input || input.schemaVersion !== 1 || !/^[a-f0-9]{64}$/.test(input.environmentDigest)
+            || !/^[a-f0-9]{64}$/.test(input.expectedSnapshotDigest)) throw new Error('Invalid external snapshot input');
+        const projectRoot = await realpath(input.projectRoot);
+        if (projectRoot !== resolve(input.projectRoot) || join(projectRoot, 'assets') !== await realpath(this.options.target)) {
+            throw new Error('External snapshot project does not match the assets database');
+        }
+        const expected = normalizeExternalSnapshotEntries(input.entries);
+        if (externalSnapshotDigest(expected) !== input.expectedSnapshotDigest) throw new Error('External snapshot input digest is invalid');
+        const expectedByPath = new Map(expected.map((entry) => [entry.path, entry]));
+        const allowedGenerated = new Set(input.allowedGeneratedMetadataPaths || []);
+        for (const file of allowedGenerated) {
+            normalizeExternalSnapshotEntries([{ path: file, kind: 'file', sha256: '0'.repeat(64), size: 0 }]);
+            if (!file.endsWith('.meta') || expectedByPath.has(file) || !expectedByPath.has(file.slice(0, -5))) {
+                throw new Error(`Invalid generated metadata candidate: ${file}`);
+            }
+        }
+
+        await this.taskManager.waitQueue();
+        await this.lock();
+        this._externalSnapshotActive = true;
+        this._externalSnapshotGeneration++;
+        this._externalScheduledAssets.clear();
+        this._externalImportErrors = [];
+        this.taskManager.stop();
+        const generatedMetadataPaths: string[] = [];
+        try {
+            if (externalSnapshotDigest(await collectExternalSnapshot(projectRoot)) !== input.expectedSnapshotDigest) {
+                throw new Error('External snapshot disk inputs do not match the fixed inventory');
+            }
+            const files = fg.sync(['**/*', '!**/*.meta', ...(this.options.globList || [])], {
+                cwd: this.options.target, onlyFiles: false,
+            }).map((file) => join(this.options.target, file));
+            assertNoPathIdentityConflicts(files);
+            type Desired = { file: string; relative: string; source: ExternalSnapshotEntry; meta?: ExternalSnapshotEntry; uuid?: string; old?: Asset; asset?: Asset; unchanged?: boolean };
+            const desired: Desired[] = files.map((file) => {
+                const relativePath = relative(projectRoot, file).split(sep).join('/');
+                const source = expectedByPath.get(relativePath);
+                if (!source) throw new Error(`External snapshot scan escaped fixed inputs: ${relativePath}`);
+                const metadata = expectedByPath.get(`${relativePath}.meta`);
+                if (!metadata && !allowedGenerated.has(`${relativePath}.meta`)) throw new Error(`External snapshot metadata is missing: ${relativePath}.meta`);
+                return { file, relative: relativePath, source, meta: metadata };
+            });
+            const desiredUuids = new Map<string, Desired>();
+            const identityAssets = new Map<string, Desired>();
+            const readIdentity = (item: Desired) => {
+                const json = JSON.parse(readFileSync(`${item.file}.meta`, 'utf8'));
+                validateExternalMetadata(json, `${item.file}.meta`);
+                const identities = [json.uuid, ...Object.values(json.subMetas).map((sub: any) => sub.uuid)];
+                for (const identity of identities) {
+                    if (identityAssets.has(identity)) throw new Error(`External snapshot UUID collision: ${item.relative}`);
+                    identityAssets.set(identity, item);
+                }
+                for (const name of Object.keys(map)) {
+                    if (map[name] !== this && map[name].uuid2asset.has(json.uuid)) throw new Error(`External snapshot UUID belongs to another database: ${item.relative}`);
+                }
+                item.uuid = json.uuid;
+                desiredUuids.set(json.uuid, item);
+            };
+            // Validate every existing sidecar before the first import or metadata write.
+            for (const item of desired) if (item.meta) readIdentity(item);
+            for (const item of desired) {
+                if (!item.meta) {
+                    const metadataPath = `${item.file}.meta`;
+                    this.metaManager.forget(metadataPath);
+                    await this.metaManager.get(metadataPath); // Explicit fixed-Git candidate only.
+                    generatedMetadataPaths.push(`${item.relative}.meta`);
+                    readIdentity(item);
+                }
+            }
+            this.metaManager.strictExternalSnapshot = true;
+            this.metaManager.strictExternalGeneratedMetadata = new Set(generatedMetadataPaths.map((file) => join(projectRoot, ...file.split('/'))));
+            const oldAssets = new Set([...this.path2asset.values(), ...this.uuid2asset.values()]);
+            const oldByUuid = new Map<string, Asset>();
+            for (const asset of oldAssets) oldByUuid.set(asset.uuid, asset);
+            const counts = { added: 0, changed: 0, moved: 0, removed: 0, unchanged: 0 };
+            const canonicalMetadata = (metadata: unknown, root = true): string => {
+                const order = (value: any, isRoot: boolean): any => {
+                    if (Array.isArray(value)) return value.map((item) => order(item, false));
+                    if (!value || typeof value !== 'object') return value;
+                    const result: Record<string, unknown> = {};
+                    for (const key of Object.keys(value).sort()) {
+                        if (isRoot && ['displayName', 'name', 'id'].includes(key) && value[key] === '') continue;
+                        result[key] = order(value[key], false);
+                    }
+                    return result;
+                };
+                return JSON.stringify(order(metadata, root));
+            };
+            const valid = async (asset: Asset | VirtualAsset): Promise<boolean> => {
+                if (!asset.meta.imported || asset.invalid || asset.importError || !this.dataManager.has(asset)) return false;
+                if ((await Promise.all(asset.meta.files.map((file) => asset.existsInLibrary(file)))).some((exists) => !exists)) return false;
+                for (const child of Object.values(asset.subAssets)) if (!await valid(child)) return false;
+                return true;
+            };
+            const registeredTree = (asset: Asset | VirtualAsset, metadata: any, source: string): boolean => {
+                if (asset.uuid !== metadata.uuid || asset.source !== source || this.getAsset(metadata.uuid) !== asset
+                    || queryAsset(source) !== asset
+                    || JSON.stringify(Object.keys(asset.subAssets).sort()) !== JSON.stringify(Object.keys(metadata.subMetas).sort())) return false;
+                for (const key of Object.keys(metadata.subMetas)) {
+                    const child = asset.subAssets[key];
+                    if (!child || child.parent !== asset || !registeredTree(child, metadata.subMetas[key], `${source}@${key}`)) return false;
+                }
+                return true;
+            };
+            for (const item of desired) {
+                item.old = oldByUuid.get(item.uuid!);
+                const consumed = this.infoManager.get(item.file)?.consumed;
+                const script = isExternalSnapshotScript(item.file);
+                item.unchanged = Boolean(item.old && item.old.source === item.file && item.meta
+                    && consumed?.environmentDigest === input.environmentDigest
+                    && consumed.sourceSha256 === item.source.sha256 && consumed.metaSha256 === item.meta.sha256
+                    && consumed.registrationOnly === script
+                    && canonicalMetadata(item.old.meta) === canonicalMetadata(JSON.parse(readFileSync(`${item.file}.meta`, 'utf8')))
+                    && registeredTree(item.old, JSON.parse(readFileSync(`${item.file}.meta`, 'utf8')), item.file)
+                    && (script || await valid(item.old)));
+                if (item.unchanged && item.old && !script && !item.old.init) item.old.init = true;
+                if (item.unchanged) counts.unchanged++;
+                else if (!item.old) counts.added++;
+                else if (item.old.source !== item.file) counts.moved++;
+                else counts.changed++;
+            }
+
+            // Compute all identities first. In particular, moving A over B is a move
+            // of A plus a removal of B, never an opportunity to regenerate A's UUID.
+            for (const asset of oldAssets) {
+                const item = desiredUuids.get(asset.uuid);
+                if (item?.unchanged && item.old === asset) continue;
+                this.infoManager.invalidateConsumed(asset.source);
+                if (!isExternalSnapshotScript(asset.source)) {
+                    asset.action = item ? AssetActionEnum.none : AssetActionEnum.delete;
+                    await TASK_MAP.destroy.exec(this, asset);
+                } else {
+                    this.dependencyManager.remove('uuid', asset.uuid);
+                    this.dependencyManager.remove('path', asset.source);
+                    this.dependencyManager.remove('url', asset.url);
+                }
+                if (!item) {
+                    counts.removed++;
+                    delete this.dataManager.dataMap[asset.uuid];
+                }
+                this.metaManager.forget(`${asset.source}.meta`);
+                this.infoManager.remove(asset.source);
+                this.infoManager.remove(`${asset.source}.meta`);
+            }
+            this.path2asset.clear();
+            this.uuid2asset.clear();
+            for (const item of desired) {
+                const asset = item.unchanged ? item.old! : new Asset(item.file, this.metaManager.replaceFromDisk(`${item.file}.meta`).json, this);
+                item.asset = asset;
+                this.path2asset.set(item.file, asset);
+                this.uuid2asset.set(asset.uuid, asset);
+                if (!item.unchanged) {
+                    this.infoManager.invalidateConsumed(item.file);
+                    if (isExternalSnapshotScript(item.file)) {
+                        // Registered identity only: init=false keeps query from asserting imported=true.
+                        delete this.dataManager.dataMap[asset.uuid];
+                        asset.init = false;
+                    } else {
+                        asset.action = item.old ? AssetActionEnum.change : AssetActionEnum.add;
+                        this._externalScheduledAssets.add(asset);
+                        asset.task = this.taskManager.addTask(asset);
+                    }
+                }
+            }
+            for (const asset of oldAssets) if (!desiredUuids.has(asset.uuid)) this.importAssociated(asset);
+            this.taskManager.start();
+            await this.taskManager.waitQueue();
+            if (this._externalImportErrors.length) throw this._externalImportErrors[0];
+
+            const after = await collectExternalSnapshot(projectRoot);
+            const afterByPath = new Map(after.map((entry) => [entry.path, entry]));
+            for (const entry of expected) {
+                if (JSON.stringify(entry) !== JSON.stringify(afterByPath.get(entry.path))) throw new Error(`External preparation changed source inputs: ${entry.path}`);
+            }
+            for (const entry of after) {
+                if (!expectedByPath.has(entry.path) && (!allowedGenerated.has(entry.path) || entry.kind !== 'file')) {
+                    throw new Error(`External preparation generated an unapproved source input: ${entry.path}`);
+                }
+            }
+            for (const item of desired) {
+                const asset = item.asset!;
+                if (this.path2asset.get(item.file) !== asset || this.uuid2asset.get(item.uuid!) !== asset
+                    || asset.uuid !== item.uuid || asset.source !== item.file) throw new Error(`External snapshot identity did not converge: ${item.relative}`);
+                if (!isExternalSnapshotScript(item.file) && (!asset.init || !await valid(asset))) throw new Error(`External snapshot import is invalid or incomplete: ${item.relative}`);
+                const verifyTree = (current: Asset | VirtualAsset, savedMeta: any, expectedSource: string, expectedUuid: string): void => {
+                    if (current.uuid !== expectedUuid || current.source !== expectedSource
+                        || savedMeta.uuid !== expectedUuid || this.getAsset(expectedUuid) !== current
+                        || queryAsset(expectedSource) !== current
+                        || JSON.stringify(Object.keys(current.subAssets).sort()) !== JSON.stringify(Object.keys(savedMeta.subMetas).sort())) {
+                        throw new Error(`External snapshot subasset path/UUID did not converge: ${item.relative} -> ${expectedUuid}`);
+                    }
+                    for (const key of Object.keys(savedMeta.subMetas)) {
+                        const child = current.subAssets[key];
+                        if (!child || child.parent !== current || child.meta.id !== key) {
+                            throw new Error(`External snapshot subasset metadata is not registered: ${item.relative}@${key}`);
+                        }
+                        verifyTree(child, savedMeta.subMetas[key], `${expectedSource}@${key}`, `${expectedUuid}@${key}`);
+                    }
+                };
+                const savedMeta = JSON.parse(readFileSync(`${item.file}.meta`, 'utf8'));
+                validateExternalMetadata(savedMeta, `${item.file}.meta`);
+                verifyTree(asset, savedMeta, item.file, item.uuid!);
+            }
+            if (this.path2asset.size !== desired.length || this.uuid2asset.size !== desired.length) throw new Error('External snapshot contains stale registrations');
+            // Certify only after every task, identity and source byte has passed.
+            for (const item of desired) {
+                const meta = afterByPath.get(`${item.relative}.meta`)!;
+                this.infoManager.add(item.file, statSync(item.file).mtimeMs, item.uuid);
+                this.infoManager.add(`${item.file}.meta`, statSync(`${item.file}.meta`).mtimeMs);
+                this.infoManager.setConsumed(item.file, { sourceSha256: item.source.sha256, metaSha256: meta.sha256!,
+                    environmentDigest: input.environmentDigest, registrationOnly: isExternalSnapshotScript(item.file) });
+            }
+            await this.save();
+            this.infoManager.saveImmediate();
+            this.dataManager.saveImmediate();
+            this.dependencyManager.saveImmediate();
+            return { snapshotDigest: externalSnapshotDigest(after), inputSnapshotDigest: input.expectedSnapshotDigest,
+                generation: this._externalSnapshotGeneration, verifiedAssetCount: desired.length, counts,
+                scriptCompilation: 'not-performed', scriptRegistrationCount: desired.filter((item) => isExternalSnapshotScript(item.file)).length };
+        } finally {
+            this.taskManager.start();
+            try { await this.taskManager.waitQueue(); } finally {
+                this.taskManager.clear();
+                this.metaManager.strictExternalSnapshot = false;
+                this.metaManager.strictExternalGeneratedMetadata.clear();
+                this._externalSnapshotActive = false;
+                this._externalScheduledAssets.clear();
+                this.unlock();
+            }
+        }
     }
 
     private _replaceUUID(asset: Asset, oAsset: Asset) {

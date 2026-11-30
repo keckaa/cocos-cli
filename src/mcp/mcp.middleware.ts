@@ -20,6 +20,7 @@ import {
     runWithMcpToolCallContext,
 } from './tool-call-context';
 import type { McpRequestHeaders } from './tool-call-context';
+import { externalSnapshotService } from './external-snapshot';
 
 export function isToolErrorCode(code: unknown): boolean {
     return typeof code === 'number' && code >= 500 && code < 600;
@@ -57,6 +58,7 @@ export class McpMiddleware {
     constructor(importDefaults?: { schemaVersion: number; sha256: string | null }) {
         this.builderHook = new BuilderHook();
         const preserveMeta = assetImportPreserveMetaCapability();
+        const externalSnapshot = externalSnapshotService()?.capability;
         // 创建 MCP server
         this.server = new McpServer({
             name: 'cocos-cli',
@@ -72,6 +74,7 @@ export class McpMiddleware {
                 experimental: {
                     ...(preserveMeta ? { 'cocos.assetImportPreserveMeta': preserveMeta } : {}),
                     ...(importDefaults ? { 'cocos.assetImportDefaults': importDefaults } : {}),
+                    ...(externalSnapshot ? { 'cocos.externalSnapshot': externalSnapshot } : {}),
                 },
                 // 日志能力（调试用）
                 logging: {},

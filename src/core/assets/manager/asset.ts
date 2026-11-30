@@ -89,7 +89,8 @@ class AssetManager extends EventEmitter {
     // ----------- assetHandlerManager ------------
     queryAssetConfigMap = assetHandlerManager.queryAssetConfigMap.bind(assetHandlerManager);
     queryPropertySchema = assetHandlerManager.queryPropertySchema.bind(assetHandlerManager);
-    updateDefaultUserData = assetHandlerManager.updateDefaultUserData.bind(assetHandlerManager);
+    updateDefaultUserData: typeof assetHandlerManager.updateDefaultUserData = (handler, key, value) =>
+        assetDBManager.addTask(assetHandlerManager.updateDefaultUserData.bind(assetHandlerManager), [handler, key, value]);
     getCreateMap = assetHandlerManager.getCreateMap.bind(assetHandlerManager);
     queryAssetUserDataConfig = assetHandlerManager.queryUserDataConfig.bind(assetHandlerManager);
     queryThumbnailHandlers = assetHandlerManager.queryThumbnailHandlers.bind(assetHandlerManager);

@@ -98,6 +98,9 @@ jest.mock('../manager/operation', () => ({
     __esModule: true,
     default: mockAssetOperation,
 }));
+jest.mock('../manager/asset-db', () => ({ __esModule: true, default: {
+    addTask: async (action: (...args: any[]) => unknown, args: any[]) => action(...args),
+} }));
 
 import animationGraphVariant from '../animation-graph-variant';
 

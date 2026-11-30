@@ -108,6 +108,10 @@ import {
     TAnimationMaskDump,
     TAnimationMaskChanges,
     TVoidResult,
+    SchemaExternalSnapshot,
+    SchemaExternalSnapshotExpected,
+    SchemaExternalSnapshotReceipt,
+    SchemaExternalSnapshotState,
 } from './schema';
 import { z } from 'zod';
 import { description, param, result, title, tool } from '../decorator/decorator.js';
@@ -122,8 +126,57 @@ import {
     queryAnimationMask as queryAnimationMaskCore,
     saveAnimationMask as saveAnimationMaskCore,
 } from '../../core/assets/animation-mask';
+import { ExternalSnapshotRequestSchema, ExternalSnapshotStateRequestSchema, requireExternalSnapshotService,
+    type ExternalSnapshotReceipt, type ExternalSnapshotState } from '../../mcp/external-snapshot';
 
 export class AssetsApi {
+
+    @tool('assets-prepare-external-snapshot')
+    @title('Prepare Fixed External Asset Snapshot')
+    @description('Reconcile the project AssetDB with a complete fixed disk snapshot. This is a bounded write: send once with a unique requestId, then query its state if the response is lost. Script identities are registered without project script compilation.')
+    @result(SchemaExternalSnapshotReceipt)
+    async prepareExternalSnapshot(
+        @param(z.string().uuid()) requestId: string,
+        @param(SchemaExternalSnapshot) snapshot: z.infer<typeof SchemaExternalSnapshot>,
+        @param(SchemaExternalSnapshotExpected) expected: z.infer<typeof SchemaExternalSnapshotExpected>,
+        @param(z.array(z.string()).optional()) allowedGeneratedMetadataPaths?: string[],
+        @param(z.string().optional()) clientBaseSha?: string,
+        @param(z.string().optional()) fixedInputDigest?: string,
+    ): Promise<CommonResultType<ExternalSnapshotReceipt>> {
+        const ret: CommonResultType<ExternalSnapshotReceipt> = { code: COMMON_STATUS.SUCCESS };
+        try {
+            // The generic decorator adapter supports legacy fallback parsing.
+            // This write must never reach AssetDB with those unvalidated values.
+            const request = ExternalSnapshotRequestSchema.parse({ requestId, snapshot, expected,
+                ...(allowedGeneratedMetadataPaths !== undefined ? { allowedGeneratedMetadataPaths } : {}),
+                ...(clientBaseSha !== undefined ? { clientBaseSha } : {}), ...(fixedInputDigest !== undefined ? { fixedInputDigest } : {}) });
+            ret.data = await requireExternalSnapshotService().prepare(request, async input => assetDBManager.prepareExternalSnapshot(input));
+        } catch (error) {
+            ret.code = error instanceof z.ZodError ? COMMON_STATUS.BAD_REQUEST : getCommonErrorStatus(error);
+            ret.reason = error instanceof Error ? error.message : 'External snapshot preparation failed';
+        }
+        return ret;
+    }
+
+    @tool('assets-query-external-snapshot-state')
+    @title('Query External Snapshot Preparation State')
+    @description('Read-only state of an external snapshot request in this service process. Unknown is not a terminal failure. Query before disk updates and after a lost write response; never repeat the write to discover completion.')
+    @result(SchemaExternalSnapshotState)
+    async queryExternalSnapshotState(
+        @param(z.string().uuid().optional()) requestId?: string,
+        @param(z.string().uuid().optional()) expectedInstanceId?: string,
+    ): Promise<CommonResultType<ExternalSnapshotState>> {
+        const ret: CommonResultType<ExternalSnapshotState> = { code: COMMON_STATUS.SUCCESS };
+        try {
+            const request = ExternalSnapshotStateRequestSchema.parse({ ...(requestId !== undefined ? { requestId } : {}),
+                ...(expectedInstanceId !== undefined ? { expectedInstanceId } : {}) });
+            ret.data = requireExternalSnapshotService().state(request);
+        } catch (error) {
+            ret.code = error instanceof z.ZodError ? COMMON_STATUS.BAD_REQUEST : getCommonErrorStatus(error);
+            ret.reason = error instanceof Error ? error.message : 'External snapshot state query failed';
+        }
+        return ret;
+    }
 
     /**
      * Delete Asset // 删除资源

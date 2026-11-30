@@ -118,6 +118,11 @@ export async function queryAnimationMask(uuid: string): Promise<AnimationMaskDum
 }
 
 export async function importAnimationMaskSkeleton(uuid: string, skeletonSourceUuid: string): Promise<AnimationMaskDump> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_importAnimationMaskSkeletonManaged, [uuid, skeletonSourceUuid]);
+}
+
+async function _importAnimationMaskSkeletonManaged(uuid: string, skeletonSourceUuid: string): Promise<AnimationMaskDump> {
     const maskAsset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const sourceAsset = resolveSkeletonSourceAsset(skeletonSourceUuid);
     const maskData = await readAnimationMaskSource(maskAsset);
@@ -138,6 +143,11 @@ export async function importAnimationMaskSkeleton(uuid: string, skeletonSourceUu
 }
 
 export async function clearAnimationMaskNodes(uuid: string): Promise<AnimationMaskDump> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_clearAnimationMaskNodesManaged, [uuid]);
+}
+
+async function _clearAnimationMaskNodesManaged(uuid: string): Promise<AnimationMaskDump> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
     data._jointMasks = [];
@@ -146,6 +156,11 @@ export async function clearAnimationMaskNodes(uuid: string): Promise<AnimationMa
 }
 
 export async function changeAnimationMaskDump(uuid: string, changes: AnimationMaskChange[]): Promise<AnimationMaskDump> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_changeAnimationMaskDumpManaged, [uuid, changes]);
+}
+
+async function _changeAnimationMaskDumpManaged(uuid: string, changes: AnimationMaskChange[]): Promise<AnimationMaskDump> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
     const nextMasks = applyJointChanges(normalizeJointMasks(data._jointMasks), changes);
@@ -155,6 +170,11 @@ export async function changeAnimationMaskDump(uuid: string, changes: AnimationMa
 }
 
 export async function saveAnimationMask(uuid: string): Promise<void> {
+    const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+    return assetDBManager.addTask(_saveAnimationMaskManaged, [uuid]);
+}
+
+async function _saveAnimationMaskManaged(uuid: string): Promise<void> {
     const asset = ensureAnimationMaskAsset(assetManager.queryAsset(uuid), uuid);
     const data = await readAnimationMaskSource(asset);
     await writeAnimationMaskSource(asset, {

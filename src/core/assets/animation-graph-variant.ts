@@ -95,6 +95,11 @@ class AnimationGraphVariantAssetService {
     }
 
     async save(uuid: string): Promise<void> {
+        const assetDBManager = (require('./manager/asset-db') as typeof import('./manager/asset-db')).default;
+        return assetDBManager.addTask(this._saveManaged.bind(this), [uuid]);
+    }
+
+    private async _saveManaged(uuid: string): Promise<void> {
         const asset = this._queryTypedAsset(uuid, 'animation-graph-variant', 'cc.animation.AnimationGraphVariant');
         const pending = this._pendingEdits.get(asset.uuid);
 

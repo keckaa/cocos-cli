@@ -53,6 +53,9 @@ export type {
     AssetDBOptions,
 } from './libs/asset-db';
 
+export type { ExternalSnapshotEntry, ExternalSnapshotInput, ExternalSnapshotReceipt } from './libs/external-snapshot';
+export { collectExternalSnapshot, externalSnapshotDigest, normalizeExternalSnapshotEntries } from './libs/external-snapshot';
+
 export type {
     IAssetDeleteOptions,
     IAssetFileStat,

@@ -4,6 +4,7 @@ import { AssetDBRegisterInfo, IAsset, IAssetDBInfo, IAssetInfo, QueryAssetsOptio
 import * as assetdb from '@cocos/asset-db';
 import type { IAssetFileSystemProvider } from '@cocos/asset-db';
 import EventEmitter from 'events';
+import { AsyncLocalStorage } from 'async_hooks';
 import { ensureDirSync, existsSync } from 'fs-extra';
 import { extname, join, relative } from 'path';
 import { newConsole } from '../../base/console';
@@ -70,7 +71,7 @@ class AssetDBManager extends EventEmitter {
     public assetDBInfo: Record<string, IAssetDBInfo> = {};
     private waitingTaskQueue: IWaitingTaskInfo[] = [];
     private waitingRefreshAsset: string[] = [];
-    private pendingAutoRefreshResolves: Function[] = [];
+    private pendingAutoRefreshWaiters: Array<{ resolve: (value: boolean) => void; reject: (error: unknown) => void }> = [];
     private autoRefreshTimer?: NodeJS.Timeout;
     private get assetBusy() {
         return this.assetBusyTask.size > 0;
@@ -79,6 +80,18 @@ class AssetDBManager extends EventEmitter {
     private assetBusyTask = new Set();
     private pluginManager = pluginManager;
     private assetHandlerManager = assetHandlerManager;
+    private operationTail: Promise<unknown> = Promise.resolve();
+    private operationContext = new AsyncLocalStorage<{ active: boolean }>();
+    private pendingManagedTaskCount = 0;
+    private pendingWaitingTaskCount = 0;
+
+    /** Immediate readonly state; it must remain available while an importer is blocked. */
+    public hasPendingManagedTasks(): boolean {
+        return this.pendingManagedTaskCount > 0 || this.pendingWaitingTaskCount > 0 || this.waitingTaskQueue.length > 0
+            || this.waitingRefreshAsset.length > 0 || this.pendingAutoRefreshWaiters.length > 0
+            || this.assetBusy || this.state === 'busy'
+            || Object.values(this.assetDBMap).some((db) => db.taskManager?.busy());
+    }
 
     static useCache = false;
     static libraryRoot: string;
@@ -351,6 +364,7 @@ class AssetDBManager extends EventEmitter {
      * @param name 
      */
     public async _startDB(name: string) {
+        if (this.ready && !this.operationContext.getStore()?.active) return this.addTask(this._startDB.bind(this), [name]);
         const db = this.assetDBMap[name];
         newConsole.trackTimeStart(`asset-db:worker-startup-database[${db.options.name}]`);
         newConsole.trackMemoryStart(`asset-db:worker-startup-database[${db.options.name}]`);
@@ -382,6 +396,9 @@ class AssetDBManager extends EventEmitter {
      * 添加某个 asset db
      */
     async addDB(info: AssetDBRegisterInfo) {
+        if (this.ready && !this.operationContext.getStore()?.active) {
+            return this.addTask(this.addDB.bind(this), [info]);
+        }
         const previousDB = this.assetDBMap[info.name];
         const previousInfo = this.assetDBInfo[info.name];
         const registerInfo = patchAssetDBInfo(info);
@@ -441,7 +458,7 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await this._removeDB(name);
+        return await this.addTask(this._removeDB.bind(this), [name]);
     }
 
     private async _operate(name: string, ...args: any[]) {
@@ -478,6 +495,7 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     async refresh() {
+        if (this.operationContext.getStore()?.active) return await this._refresh();
         if (!this.ready) {
             return;
         }
@@ -496,12 +514,32 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await this._refresh();
+        return await this.runManagedTask(this._refresh.bind(this), []);
+    }
+
+    /** The protocol layer owns request deduplication and runtime identity. */
+    public async prepareExternalSnapshot(input: assetdb.ExternalSnapshotInput): Promise<assetdb.ExternalSnapshotReceipt> {
+        if (!this.ready) throw new Error('AssetDB is not ready for external snapshot preparation');
+        return this.addTask(this._prepareExternalSnapshot.bind(this), [input]);
+    }
+
+    private async _prepareExternalSnapshot(input: assetdb.ExternalSnapshotInput): Promise<assetdb.ExternalSnapshotReceipt> {
+        const db = this.assetDBMap.assets;
+        if (!db) throw new Error('The assets database is unavailable');
+        this.state = 'busy';
+        try {
+            return await db.prepareExternalSnapshot(input);
+        } finally {
+            this.state = 'free';
+            // Do not await a task chained behind the current managed operation.
+            void this.step();
+        }
     }
 
     private async _refresh() {
         this.state = 'busy';
         newConsole.trackTimeStart('assets:refresh-all-database');
+        try {
         for (const name in this.assetDBMap) {
             if (!this.assetDBMap[name]) {
                 console.debug(`Get assetDB ${name} form manager failed!`);
@@ -521,8 +559,10 @@ class AssetDBManager extends EventEmitter {
         }
         newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
         this.emit('assets:refresh-finish');
-        this.state = 'free';
-        this.step();
+        } finally {
+            this.state = 'free';
+            void this.step();
+        }
     }
 
     /**
@@ -535,18 +575,29 @@ class AssetDBManager extends EventEmitter {
         }
 
         this.autoRefreshTimer && clearTimeout(this.autoRefreshTimer);
-        return new Promise((resolve) => {
-            this.pendingAutoRefreshResolves.push(resolve);
-            this.autoRefreshTimer = setTimeout(async () => {
-                const taskId = 'autoRefreshAssetLazy' + Date.now();
+        return new Promise<boolean>((resolve, reject) => {
+            this.pendingAutoRefreshWaiters.push({ resolve, reject });
+            this.autoRefreshTimer = setTimeout(() => {
+                this.autoRefreshTimer = undefined;
+                const taskId = {};
                 this.assetBusyTask.add(taskId);
-                const files = JSON.parse(JSON.stringify(this.waitingRefreshAsset));
-                this.waitingRefreshAsset.length = 0;
-                await Promise.all(files.map((file: string) => assetdb.refresh(file)));
-                this.assetBusyTask.delete(taskId);
-                this.step();
-                this.pendingAutoRefreshResolves.forEach((resolve) => resolve(true));
-                this.pendingAutoRefreshResolves.length = 0;
+                const files = this.waitingRefreshAsset.splice(0);
+                const waiters = this.pendingAutoRefreshWaiters.splice(0);
+                // Capture this batch before yielding. A later request owns its own
+                // timer/waiters and must not be settled by this batch's completion.
+                void (async () => {
+                    try {
+                        await this.addTask(async function refreshLazyParents() {
+                            for (const file of files) await assetdb.refresh(file);
+                        }, []);
+                        waiters.forEach((waiter) => waiter.resolve(true));
+                    } catch (error) {
+                        waiters.forEach((waiter) => waiter.reject(error));
+                    } finally {
+                        this.assetBusyTask.delete(taskId);
+                        void this.step().catch((error) => console.error(error));
+                    }
+                })();
             }, 100);
         });
     }
@@ -567,6 +618,9 @@ class AssetDBManager extends EventEmitter {
     }
 
     async addTask(func: Function, args: any[]): Promise<any> {
+        // Nested work (notably refresh's awaited lazy parent refresh) belongs to
+        // the same operation; independent HTTP requests must wait for its tail.
+        if (this.operationContext.getStore()?.active) return await func(...args);
         if (this.isPause || this.state === 'busy') {
             console.log(i18n.t('assets.asset_d_b_pause_tips',
                 { operate: func.name }
@@ -580,7 +634,21 @@ class AssetDBManager extends EventEmitter {
                 });
             });
         }
-        return await func(...args);
+        return await this.runManagedTask(func, args);
+    }
+
+    private runManagedTask(func: Function, args: any[]): Promise<any> {
+        this.pendingManagedTaskCount++;
+        const result = this.operationTail.then(() => {
+            const context = { active: true };
+            return this.operationContext.run(context, async () => {
+                try { return await func(...args); }
+                finally { context.active = false; }
+            });
+        });
+        const settled = result.finally(() => { this.pendingManagedTaskCount--; });
+        this.operationTail = settled.catch(() => undefined);
+        return settled;
     }
 
     private _addTaskToQueue(task: IWaitingTask) {
@@ -595,13 +663,18 @@ class AssetDBManager extends EventEmitter {
         }
         if (!last) {
             this.waitingTaskQueue.push(curTask);
+            this.pendingWaitingTaskCount++;
             this.step();
             return;
         }
 
-        // 不一样的任务添加进队列
-        if (last.func.name !== curTask.func.name || curTask.args.toString() !== last.args.toString()) {
+        // Object arguments are state, not '[object Object]'. Coalescing unrelated
+        // writes here used to silently discard updates while a prepare was busy.
+        if (curTask.func.name.includes('_prepareExternalSnapshot')
+            || last.func !== curTask.func || last.args.length !== curTask.args.length
+            || last.args.some((argument, index) => !Object.is(argument, curTask.args[index]))) {
             this.waitingTaskQueue.push(curTask);
+            this.pendingWaitingTaskCount++;
             this.step();
             return;
         }
@@ -644,22 +717,21 @@ class AssetDBManager extends EventEmitter {
         this.waitingTaskQueue = lastWaitingQueue;
         for (let index = 0; index < waitingTaskQueue.length; index++) {
             const task = waitingTaskQueue[index];
+            if (task.func.name === '_refresh' && this.assetBusy) {
+                // This task is still waiting, so its readonly busy count remains.
+                this.waitingTaskQueue.push(task);
+                continue;
+            }
             try {
-                if (task.func.name === '_refresh' && this.assetBusy) {
-                    // 没有执行的任务塞回队列
-                    this.waitingTaskQueue.push(task);
-                    continue;
-                }
-                const res = await task.func(...task.args);
-                if (!task.resolves) {
-                    return;
-                }
-                task.resolves.forEach((resolve) => resolve(res));
+                const res = await this.runManagedTask(task.func, task.args);
+                task.resolves?.forEach((resolve) => resolve(res));
             } catch (error) {
                 console.warn(error);
                 if (task.rejects) {
                     task.rejects.forEach((reject) => reject(error));
                 }
+            } finally {
+                this.pendingWaitingTaskCount--;
             }
         }
 
