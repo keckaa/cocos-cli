@@ -71,6 +71,11 @@ jest.mock('../../base/i18n', () => ({
     },
 }));
 
+jest.mock('../../scripting', () => ({
+    __esModule: true,
+    default: { updateDatabases: jest.fn(), isTargetReady: jest.fn(() => true) },
+}));
+
 describe('asset delete options', () => {
     beforeEach(() => {
         jest.clearAllMocks();

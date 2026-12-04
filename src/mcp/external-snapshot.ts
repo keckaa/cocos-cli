@@ -22,6 +22,11 @@ export const ExternalSnapshotRequestSchema = z.object({
     clientBaseSha: commitSha.optional(), fixedInputDigest: sha256.optional(),
 }).strict();
 export const ExternalSnapshotStateRequestSchema = z.object({ requestId: z.string().uuid().optional(), expectedInstanceId: z.string().uuid().optional() }).strict();
+export const EmptyDirectoryDeleteOptionsSchema = z.object({
+    requestId: z.string().uuid(), expectedInstanceId: z.string().uuid(), uuid: z.string().uuid(), metaSha256: sha256,
+}).strict();
+export const EmptyDirectoryDeleteReceiptSchema = z.object({ dbPath: z.string().min(1), uuid: z.string().uuid(), metaSha256: sha256 }).strict();
+type EmptyDirectoryDeleteReceipt = z.infer<typeof EmptyDirectoryDeleteReceiptSchema>;
 export type ExternalSnapshotRequest = z.infer<typeof ExternalSnapshotRequestSchema>;
 export type ExternalSnapshotEntry = z.infer<typeof ExternalSnapshotEntrySchema>;
 export const ExternalSnapshotReceiptSchema = z.object({
@@ -41,10 +46,16 @@ export interface ExternalSnapshotState {
     mutationQueueBusy: boolean;
     status: 'idle' | 'running' | 'completed' | 'failed' | 'unknown'; requestId?: string;
     receipt?: ExternalSnapshotReceipt; error?: string;
+    operation?: 'delete-empty-directory'; deleteReceipt?: EmptyDirectoryDeleteReceipt;
+    deleteConflict?: 'replacement';
 }
+type TrackedReceipt = ExternalSnapshotReceipt | EmptyDirectoryDeleteReceipt;
+type TrackedOperation = 'prepare' | 'delete-empty-directory';
 interface RequestRecord {
-    digest: string; status: 'running' | 'completed' | 'failed'; promise: Promise<ExternalSnapshotReceipt>;
-    receipt?: ExternalSnapshotReceipt; error?: string;
+    operation: TrackedOperation;
+    digest: string; status: 'running' | 'completed' | 'failed'; promise: Promise<TrackedReceipt>;
+    receipt?: TrackedReceipt; error?: string;
+    deleteConflict?: 'replacement';
 }
 type LowerPrepare = (input: {
     schemaVersion: 1; projectRoot: string; environmentDigest: string; expectedSnapshotDigest: string;
@@ -74,17 +85,7 @@ export class ExternalSnapshotService {
         }
         const inputDigest = createHash('sha256').update(JSON.stringify({ schemaVersion: 1, entries })).digest('hex');
         if (inputDigest !== request.snapshot.digest) throw new Error('External snapshot input digest differs');
-        const requestDigest = createHash('sha256').update(JSON.stringify(request)).digest('hex');
-        const previous = this.requests.get(request.requestId);
-        if (previous) {
-            if (previous.digest !== requestDigest) throw new Error('External snapshot request ID reused with different inputs');
-            return previous.promise;
-        }
-        if (this.activeRequestId) throw new Error('External snapshot preparation is already running');
-        this.activeRequestId = request.requestId;
-        // Defer execution until the record exists, including synchronous throws.
-        const record: RequestRecord = { digest: requestDigest, status: 'running', promise: Promise.resolve(undefined as never) };
-        record.promise = Promise.resolve().then(async () => {
+        return this.track('prepare', request.requestId, request, async () => {
             this.assertLoadedEnvironment?.();
             const result = await action({ schemaVersion: 1, projectRoot: capability.projectRoot,
                 environmentDigest: capability.environmentDigest, expectedSnapshotDigest: request.snapshot.digest,
@@ -93,17 +94,47 @@ export class ExternalSnapshotService {
             const receipt = ExternalSnapshotReceiptSchema.parse({ ...result, schemaVersion: 1, projectRoot: capability.projectRoot,
                 instanceId: capability.instanceId, buildSha256: capability.build.sha256, environmentDigest: capability.environmentDigest });
             if (receipt.inputSnapshotDigest !== request.snapshot.digest) throw new Error('External snapshot preparation returned a different input digest');
-            record.receipt = Object.freeze({ ...receipt, counts: Object.freeze({ ...receipt.counts }) });
+            return Object.freeze({ ...receipt, counts: Object.freeze({ ...receipt.counts }) });
+        });
+    }
+
+    public deleteEmptyDirectory(dbPath: string, value: unknown, action: (expectation: { uuid: string; metaSha256: string }) => Promise<unknown>): Promise<EmptyDirectoryDeleteReceipt> {
+        const request = EmptyDirectoryDeleteOptionsSchema.parse(value);
+        if (request.expectedInstanceId !== this.capability.instanceId) throw new Error('External snapshot service identity changed');
+        const expectation = { uuid: request.uuid, metaSha256: request.metaSha256 };
+        return this.track('delete-empty-directory', request.requestId, { dbPath, ...request }, async () => {
+            await action(expectation);
+            return Object.freeze(EmptyDirectoryDeleteReceiptSchema.parse({ dbPath, ...expectation }));
+        });
+    }
+
+    private track<Receipt extends TrackedReceipt>(operation: TrackedOperation, requestId: string, input: unknown,
+        action: () => Promise<Receipt>): Promise<Receipt> {
+        const inputDigest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+        const previous = this.requests.get(requestId);
+        if (previous) {
+            if (previous.operation !== operation || previous.digest !== inputDigest) throw new Error('External snapshot request ID reused with different inputs');
+            return previous.promise as Promise<Receipt>;
+        }
+        if (this.activeRequestId) throw new Error('Another tracked AssetDB write is already running');
+        this.activeRequestId = requestId;
+        // Defer execution until the record exists, including synchronous throws.
+        const promise = Promise.resolve().then(action).then(receipt => {
+            record.receipt = receipt;
             record.status = 'completed';
-            return record.receipt;
+            return receipt;
         }).catch(error => {
             record.status = 'failed';
-            record.error = error instanceof Error ? error.message.slice(0, 1000) : 'External snapshot preparation failed';
+            record.error = error instanceof Error ? error.message.slice(0, 1000) : 'Tracked AssetDB write failed';
+            if (operation === 'delete-empty-directory' && (error as { code?: unknown } | null)?.code === 'ASSET_DIRECTORY_REPLACED') {
+                record.deleteConflict = 'replacement';
+            }
             throw error;
         }).finally(() => { this.activeRequestId = null; });
-        this.requests.set(request.requestId, record);
+        const record: RequestRecord = { operation, digest: inputDigest, status: 'running', promise };
+        this.requests.set(requestId, record);
         while (this.requests.size > 128) this.requests.delete(this.requests.keys().next().value!);
-        return record.promise;
+        return promise;
     }
 
     public state(value: unknown = {}): ExternalSnapshotState {
@@ -117,7 +148,11 @@ export class ExternalSnapshotService {
         if (!requestId) return { ...base, status: 'idle' };
         const record = this.requests.get(requestId);
         if (!record) return { ...base, status: 'unknown', requestId };
-        return { ...base, status: record.status, requestId, ...(record.receipt ? { receipt: record.receipt } : {}), ...(record.error ? { error: record.error } : {}) };
+        const state = { ...base, status: record.status, requestId, ...(record.error ? { error: record.error } : {}) };
+        return record.operation === 'delete-empty-directory'
+            ? { ...state, operation: record.operation, ...(record.receipt ? { deleteReceipt: record.receipt as EmptyDirectoryDeleteReceipt } : {}),
+                ...(record.deleteConflict ? { deleteConflict: record.deleteConflict } : {}) }
+            : { ...state, ...(record.receipt ? { receipt: record.receipt as ExternalSnapshotReceipt } : {}) };
     }
 }
 

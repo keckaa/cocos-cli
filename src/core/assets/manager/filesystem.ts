@@ -1,13 +1,15 @@
 'use strict';
 
 import type { IAssetFileSystemProvider, IAssetRenameOptions, IAssetWriteFileOptions } from '@cocos/asset-db';
+import { createHash } from 'crypto';
 import { copy as fsCopy, ensureDir, existsSync, move, outputFile, readFile as fsReadFile, remove } from 'fs-extra';
-import { dirname, join, relative } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import type { IMoveOptions } from '../@types/private';
-import type { DeleteAssetOptions } from '../@types/public';
+import type { DeleteAssetOptions, EmptyAssetDirectoryExpectation } from '../@types/public';
 import assetConfig from '../asset-config';
 import Utils from '../../base/utils';
-import { link } from 'fs/promises';
+import type { Stats } from 'fs';
+import { link, lstat, readFile, realpath, rmdir, unlink } from 'fs/promises';
 
 const localFileSystemProvider: IAssetFileSystemProvider = {
     async readFile(path: string, encoding?: BufferEncoding): Promise<Buffer | string> {
@@ -52,6 +54,11 @@ const localFileSystemProvider: IAssetFileSystemProvider = {
 
 let provider: IAssetFileSystemProvider = localFileSystemProvider;
 
+export function assetDeleteEmptyDirectoryCapability(): { schemaVersion: 1 } | undefined {
+    // A custom host may own the writes even when it only overrides part of the provider.
+    return provider === localFileSystemProvider ? { schemaVersion: 1 } : undefined;
+}
+
 function assignProviderMethod<K extends keyof IAssetFileSystemProvider>(
     targetProvider: IAssetFileSystemProvider,
     key: K,
@@ -92,7 +99,7 @@ export function setFileSystemProvider(nextProvider: IAssetFileSystemProvider): v
 }
 
 export function resetFileSystemProvider(): void {
-    provider = mergeFileSystemProvider();
+    provider = localFileSystemProvider;
 }
 
 export async function readPath(path: string, encoding?: BufferEncoding): Promise<Buffer | string> {
@@ -119,7 +126,89 @@ export async function copyPath(sourcePath: string, destinationPath: string, opti
     await Promise.resolve(provider.copy!(sourcePath, destinationPath, options));
 }
 
+function absentOrEmptyRecord(value: unknown): boolean {
+    return value === undefined || !!value && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length;
+}
+
+const directoryMetaFields = new Set(['ver', 'importer', 'imported', 'uuid', 'files', 'subMetas', 'userData']);
+
+export class EmptyDirectoryReplacementError extends Error {
+    readonly code = 'ASSET_DIRECTORY_REPLACED';
+}
+
+async function readExpectedDirectoryMeta(file: string, expected: EmptyAssetDirectoryExpectation, previous?: Stats): Promise<Stats> {
+    const stat = await lstat(file);
+    if (previous && (previous.dev !== stat.dev || previous.ino !== stat.ino)) {
+        throw new EmptyDirectoryReplacementError('Directory metadata was replaced');
+    }
+    if (!stat.isFile() || stat.isSymbolicLink() || await realpath(file) !== file) {
+        throw new Error(`Directory metadata is not a regular, canonical file: ${file}`);
+    }
+    const bytes = await readFile(file);
+    if (createHash('sha256').update(bytes).digest('hex') !== expected.metaSha256) {
+        if (previous) throw new EmptyDirectoryReplacementError('Directory metadata changed during deletion');
+        throw new Error(`Directory metadata changed: ${file}`);
+    }
+    const meta = JSON.parse(bytes.toString('utf8'));
+    if (!meta || meta.importer !== 'directory' || meta.imported !== true || meta.uuid !== expected.uuid
+        || !absentOrEmptyRecord(meta.subMetas) || !absentOrEmptyRecord(meta.userData)
+        || (meta.files !== undefined && (!Array.isArray(meta.files) || meta.files.length))
+        || Object.keys(meta).some(key => !directoryMetaFields.has(key))) {
+        throw new Error(`Directory metadata is not an unconfigured directory with the expected UUID: ${file}`);
+    }
+    return stat;
+}
+
+/** Use the filesystem's own empty-directory check at removal time. */
+export async function removeEmptyAssetDirectory(root: string, file: string, expected: EmptyAssetDirectoryExpectation, allowMissingDirectory = false): Promise<void> {
+    if (!assetDeleteEmptyDirectoryCapability()) throw new Error('Asset filesystem provider does not support removing empty directories');
+    const suffix = relative(root, file);
+    if (!suffix || isAbsolute(suffix) || suffix === '..' || suffix.startsWith(`..${sep}`)) {
+        throw new Error(`Directory is not a child of the project assets root: ${file}`);
+    }
+    // A launch can spell the project through /tmp. Resolve that prefix only.
+    // Paths inside the project's assets tree must all be real directories.
+    const absoluteRoot = resolve(root);
+    let current = join(await realpath(dirname(absoluteRoot)), basename(absoluteRoot));
+    const canonicalTarget = join(current, suffix);
+    let directoryExists = true;
+    for (const segment of ['', ...suffix.split(sep)]) {
+        if (segment) current = join(current, segment);
+        const stat = await lstat(current).catch(error => {
+            if (allowMissingDirectory && current === canonicalTarget && error.code === 'ENOENT') return undefined;
+            throw error;
+        });
+        if (!stat) {
+            directoryExists = false;
+            break;
+        }
+        if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(current) !== current) {
+            throw new Error(`Directory path is not canonical: ${file}`);
+        }
+    }
+    const metaPath = `${current}.meta`;
+    const before = await readExpectedDirectoryMeta(metaPath, expected);
+    if (!assetDeleteEmptyDirectoryCapability()) throw new Error('Asset filesystem provider changed before deleting the directory');
+    if (directoryExists) await rmdir(current);
+    try {
+        await readExpectedDirectoryMeta(metaPath, expected, before);
+        const newTarget = await lstat(current).catch(error => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+        });
+        if (newTarget) throw new EmptyDirectoryReplacementError('Directory appeared before its old metadata could be cleared');
+        await unlink(metaPath);
+    } catch (error) {
+        if (!directoryExists || error instanceof EmptyDirectoryReplacementError) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`Empty directory removed but metadata could not be removed: ${file}: ${reason}`, { cause: error });
+    }
+}
+
 export async function removeAssetSource(file: string, options: DeleteAssetOptions = {}): Promise<boolean> {
+    if (options.emptyDirectory !== undefined) {
+        throw new Error('Strict empty-directory removal needs a bound AssetDB operation');
+    }
     if (!existsSync(file)) {
         return true;
     }

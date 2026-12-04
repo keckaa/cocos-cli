@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ASSET_HANDLER_TYPES, SUPPORT_CREATE_TYPES } from '../../core/assets/@types/interface';
 import { SchemaUrlOrUUID, SchemaUUIDOrPath, SchemaUrlOrUUIDOrPath, SchemaUrlOrPath } from '../base/schema-identifier';
-import { ExternalSnapshotSchema, ExternalSnapshotExpectedSchema, ExternalSnapshotReceiptSchema } from '../../mcp/external-snapshot';
+import { EmptyDirectoryDeleteReceiptSchema, ExternalSnapshotSchema, ExternalSnapshotExpectedSchema, ExternalSnapshotReceiptSchema } from '../../mcp/external-snapshot';
 
 export { SchemaUrlOrUUIDOrPath };
 export { ExternalSnapshotSchema as SchemaExternalSnapshot, ExternalSnapshotExpectedSchema as SchemaExternalSnapshotExpected };
@@ -12,6 +12,8 @@ export const SchemaExternalSnapshotState = z.object({
     mutationQueueBusy: z.boolean(),
     status: z.enum(['idle', 'running', 'completed', 'failed', 'unknown']), requestId: z.string().uuid().optional(),
     receipt: SchemaExternalSnapshotReceipt.optional(), error: z.string().max(1000).optional(),
+    operation: z.literal('delete-empty-directory').optional(), deleteReceipt: EmptyDirectoryDeleteReceiptSchema.optional(),
+    deleteConflict: z.literal('replacement').optional(),
 }).strict();
 
 // Basic type definitions // 基础类型定义

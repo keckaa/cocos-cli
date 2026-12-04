@@ -126,7 +126,7 @@ import {
     queryAnimationMask as queryAnimationMaskCore,
     saveAnimationMask as saveAnimationMaskCore,
 } from '../../core/assets/animation-mask';
-import { ExternalSnapshotRequestSchema, ExternalSnapshotStateRequestSchema, requireExternalSnapshotService,
+import { EmptyDirectoryDeleteOptionsSchema, EmptyDirectoryDeleteReceiptSchema, ExternalSnapshotRequestSchema, ExternalSnapshotStateRequestSchema, requireExternalSnapshotService,
     type ExternalSnapshotReceipt, type ExternalSnapshotState } from '../../mcp/external-snapshot';
 
 export class AssetsApi {
@@ -159,8 +159,8 @@ export class AssetsApi {
     }
 
     @tool('assets-query-external-snapshot-state')
-    @title('Query External Snapshot Preparation State')
-    @description('Read-only state of an external snapshot request in this service process. Unknown is not a terminal failure. Query before disk updates and after a lost write response; never repeat the write to discover completion.')
+    @title('Query External Asset Operation State')
+    @description('Read-only state of external snapshot preparation or tracked empty-directory deletion in this service process. Unknown is not a terminal failure. Query before disk updates and after a lost write response; never repeat the write to discover completion.')
     @result(SchemaExternalSnapshotState)
     async queryExternalSnapshotState(
         @param(z.string().uuid().optional()) requestId?: string,
@@ -200,6 +200,30 @@ export class AssetsApi {
             ret.reason = e instanceof Error ? e.message : String(e);
         }
 
+        return ret;
+    }
+
+    @tool('assets-delete-empty-directory')
+    @title('Delete Empty Project Asset Directory')
+    @description('Reclaim an empty asset directory with a fixed UUID and metadata hash on the expected service instance. Send once and query assets-query-external-snapshot-state with the same requestId if the response is lost.')
+    @result(EmptyDirectoryDeleteReceiptSchema)
+    async deleteEmptyDirectory(
+        @param(SchemaDirOrDbPath) dbPath: string,
+        @param(EmptyDirectoryDeleteOptionsSchema.shape.requestId) requestId: string,
+        @param(EmptyDirectoryDeleteOptionsSchema.shape.expectedInstanceId) expectedInstanceId: string,
+        @param(EmptyDirectoryDeleteOptionsSchema.shape.uuid) uuid: string,
+        @param(EmptyDirectoryDeleteOptionsSchema.shape.metaSha256) metaSha256: string,
+    ): Promise<CommonResultType<z.infer<typeof EmptyDirectoryDeleteReceiptSchema>>> {
+        const ret: CommonResultType<z.infer<typeof EmptyDirectoryDeleteReceiptSchema>> = { code: COMMON_STATUS.SUCCESS };
+        try {
+            const identifier = SchemaDirOrDbPath.parse(dbPath);
+            ret.data = await requireExternalSnapshotService().deleteEmptyDirectory(identifier,
+                { requestId, expectedInstanceId, uuid, metaSha256 },
+                expected => assetManager.removeAsset(identifier, { emptyDirectory: expected }));
+        } catch (error) {
+            ret.code = error instanceof z.ZodError ? COMMON_STATUS.BAD_REQUEST : COMMON_STATUS.FAIL;
+            ret.reason = error instanceof Error ? error.message : 'Empty directory deletion failed';
+        }
         return ret;
     }
 

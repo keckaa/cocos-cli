@@ -15,6 +15,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { assetManager } from '../core/assets';
 import { assetImportPreserveMetaCapability } from '../core/assets/manager/asset-import-meta';
+import { assetDeleteEmptyDirectoryCapability } from '../core/assets/manager/filesystem';
 import {
     completeMcpToolCallContext,
     runWithMcpToolCallContext,
@@ -59,6 +60,7 @@ export class McpMiddleware {
         this.builderHook = new BuilderHook();
         const preserveMeta = assetImportPreserveMetaCapability();
         const externalSnapshot = externalSnapshotService()?.capability;
+        const deleteEmptyDirectory = externalSnapshot && assetDeleteEmptyDirectoryCapability();
         // 创建 MCP server
         this.server = new McpServer({
             name: 'cocos-cli',
@@ -75,6 +77,7 @@ export class McpMiddleware {
                     ...(preserveMeta ? { 'cocos.assetImportPreserveMeta': preserveMeta } : {}),
                     ...(importDefaults ? { 'cocos.assetImportDefaults': importDefaults } : {}),
                     ...(externalSnapshot ? { 'cocos.externalSnapshot': externalSnapshot } : {}),
+                    ...(deleteEmptyDirectory ? { 'cocos.assetDeleteEmptyDirectory': deleteEmptyDirectory } : {}),
                 },
                 // 日志能力（调试用）
                 logging: {},

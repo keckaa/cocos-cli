@@ -4,6 +4,7 @@
 
 import { refresh, reimport, queryUrl, Asset } from '@cocos/asset-db';
 import { copy as fsCopy, move, remove, existsSync } from 'fs-extra';
+import { lstat } from 'fs/promises';
 import { isAbsolute, dirname, join, relative, extname } from 'path';
 import { IMoveOptions } from '../@types/private';
 import { IAsset, CreateAssetOptions, IExportOptions, IExportData, CreateAssetByTypeOptions, ICreateMenuInfo } from '../@types/protected';
@@ -14,7 +15,7 @@ import assetDBManager from './asset-db';
 import assetHandlerManager from './asset-handler';
 import { copyAssetSource } from './asset-copy';
 import { assertImportMetaIdentity, importAssetPreservingMeta, type ImportedMetaIdentity } from './asset-import-meta';
-import { copyPath, moveAssetSource, removeAssetSource, renamePath } from './filesystem';
+import { copyPath, EmptyDirectoryReplacementError, moveAssetSource, removeAssetSource, removeEmptyAssetDirectory, renamePath } from './filesystem';
 import i18n from '../../base/i18n';
 import assetQuery, { ASSET_TREE_INFO_DATA_KEYS } from './query';
 import scripting from '../../scripting';
@@ -1025,6 +1026,9 @@ class AssetOperation extends EventEmitter {
     }
 
     private async _removeAssetWithGraph(uuidOrURLOrPath: string, options: DeleteAssetOptions = { useTrash: true }): Promise<IAssetInfo | null> {
+        if (options.emptyDirectory !== undefined) {
+            return this._removeEmptyDirectory(uuidOrURLOrPath, options.emptyDirectory);
+        }
         const asset = assetQuery.queryAsset(uuidOrURLOrPath);
         if (!asset) {
             throw new Error(`${i18n.t('assets.delete_asset.fail.unexist')} \nsource: ${uuidOrURLOrPath}`);
@@ -1039,6 +1043,71 @@ class AssetOperation extends EventEmitter {
             const res = await assetDBManager.addTask(this._removeAsset.bind(this), [path, options]);
             return res ? assetQuery.encodeAsset(asset) : null;
         });
+    }
+
+    private async _removeEmptyDirectory(identifier: string, expected: NonNullable<DeleteAssetOptions['emptyDirectory']>): Promise<IAssetInfo | null> {
+        const url = this._pathToDbUrlIfInsideAssetDB(identifier);
+        const prefix = 'db://assets/';
+        const database = assetDBManager.assetDBMap.assets;
+        if (!database || database.options.readonly || !url.startsWith(prefix) || (identifier !== url && !isAbsolute(identifier))) {
+            throw new Error(`Empty-directory removal requires a writable project assets path: ${identifier}`);
+        }
+        // Use path components literally. In particular, AssetDB interprets @ in
+        // identifiers as a subasset delimiter. Reserved URL forms cannot prove
+        // that the query and filesystem operations address the same directory.
+        const segments = url.slice(prefix.length).split('/');
+        if (segments.some(segment => !segment || segment === '.' || segment === '..'
+            || /[\\:@?#%\x00-\x1f\x7f]/.test(segment) || segment.toLowerCase().endsWith('.meta'))) {
+            throw new Error(`Empty-directory path is not canonical: ${identifier}`);
+        }
+        const directory = join(database.options.target, ...segments);
+        if (this._pathToDbUrlIfInsideAssetDB(directory) !== url) {
+            throw new Error(`Empty-directory path is not bound to the project assets database: ${identifier}`);
+        }
+        const asset = assetQuery.queryAsset(url);
+        const uuidAsset = assetQuery.queryAsset(expected.uuid);
+        const registeredAsset = database.path2asset.get(directory) ?? null;
+        if (asset !== uuidAsset || registeredAsset !== asset
+            || (asset && (asset.url !== url || asset._assetDB !== database || asset.uuid !== expected.uuid
+                || asset._parent || asset.meta.importer !== 'directory' || !asset.imported || !this._isAssetDirectory(asset)
+                || Object.keys(asset.subAssets).length))) {
+            throw new Error(`AssetDB directory identity does not match the requested path and UUID: ${identifier}`);
+        }
+        // Check both maps to catch stale records visible through only one identity.
+        const registered = new Set([...database.path2asset.values(), ...database.uuid2asset.values()]);
+        for (const other of registered) {
+            if (other === asset) continue;
+            if (other.uuid === expected.uuid || this._isSameFilesystemPath(directory, other.source)
+                || utils.Path.contains(directory, other.source)) {
+                throw new Error(`AssetDB still contains a conflicting empty-directory identity: ${other.source}`);
+            }
+        }
+        const info = asset ? assetQuery.encodeAsset(asset) : null;
+        await removeEmptyAssetDirectory(database.options.target, directory, expected, !asset);
+        try {
+            if (registeredAsset) {
+                await database.retireRemovedAsset(registeredAsset);
+            } else {
+                // A cold clone may only have the old sidecar. Without a
+                // registered asset there is no deletion refresh to run.
+                database.metaManager.forget(`${directory}.meta`);
+                database.infoManager.remove(directory);
+                database.infoManager.remove(`${directory}.meta`);
+            }
+            for (const file of [directory, `${directory}.meta`]) {
+                await lstat(file).then(() => { throw new EmptyDirectoryReplacementError(`Empty directory removed but verification failed: target reappeared: ${file}`); }, error => {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                });
+            }
+            if (assetQuery.queryAsset(url) || assetQuery.queryAsset(expected.uuid)) {
+                throw new Error('Deleted directory identity still exists in AssetDB');
+            }
+        } catch (error) {
+            if (error instanceof EmptyDirectoryReplacementError) throw error;
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(`Empty directory and metadata removed but verification failed: ${identifier}: ${reason}`, { cause: error });
+        }
+        return info;
     }
 
     private async _runAnimationGraphExternalWrite<T>(asset: IAsset | null | undefined, write: () => Promise<T>): Promise<T> {

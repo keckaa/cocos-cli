@@ -510,6 +510,7 @@ export declare interface CreateAssetOptions {
 export declare function deleteAsset(dbPath: string, options?: DeleteAssetOptions): Promise<IAssetInfo | null>;
 export declare interface DeleteAssetOptions {
     useTrash?: boolean;
+    emptyDirectory?: EmptyAssetDirectoryExpectation;
 }
 export declare interface DirectoryAssetUserData {
     isBundle?: boolean;
@@ -520,6 +521,10 @@ export declare interface DirectoryAssetUserData {
 export declare interface EffectAssetUserData {
     combinations?: any;
     editor?: any;
+}
+export declare interface EmptyAssetDirectoryExpectation {
+    uuid: string;
+    metaSha256: string;
 }
 export declare interface ExecuteAnimationGraphCommandRequest {
     command: AnimationGraphCommand;
@@ -9094,6 +9099,7 @@ export declare namespace Assets {
         IAssetInfo,
         AssetOperationOption,
         AssetImportOptions,
+        EmptyAssetDirectoryExpectation,
         DeleteAssetOptions,
         AnimationMaskDump,
         AnimationMaskJoint,
@@ -9254,6 +9260,7 @@ export declare interface CreateAssetOptions {
 export declare function deleteAsset(dbPath: string, options?: DeleteAssetOptions): Promise<IAssetInfo | null>;
 export declare interface DeleteAssetOptions {
     useTrash?: boolean;
+    emptyDirectory?: EmptyAssetDirectoryExpectation;
 }
 export declare interface DirectoryAssetUserData {
     isBundle?: boolean;
@@ -9264,6 +9271,10 @@ export declare interface DirectoryAssetUserData {
 export declare interface EffectAssetUserData {
     combinations?: any;
     editor?: any;
+}
+export declare interface EmptyAssetDirectoryExpectation {
+    uuid: string;
+    metaSha256: string;
 }
 export declare namespace Engine {
     export {

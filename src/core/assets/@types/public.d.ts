@@ -459,8 +459,15 @@ export interface AssetImportOptions extends AssetOperationOption {
     preserveMeta?: boolean;
 }
 
+export interface EmptyAssetDirectoryExpectation {
+    uuid: string;
+    metaSha256: string;
+}
+
 export interface DeleteAssetOptions {
     useTrash?: boolean;
+    /** Delete only an empty directory with this existing metadata identity. */
+    emptyDirectory?: EmptyAssetDirectoryExpectation;
 }
 
 export interface AnimationMaskDump {

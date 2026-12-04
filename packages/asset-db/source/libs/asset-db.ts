@@ -187,6 +187,7 @@ export class AssetDB extends EventEmitter {
     private _externalSnapshotGeneration = 0;
     private _externalScheduledAssets = new Set<Asset>();
     private _externalImportErrors: unknown[] = [];
+    private _removedSourceAssets = new WeakSet<Asset>();
 
     get externalSnapshotPreparationActive(): boolean {
         return this._externalSnapshotActive;
@@ -357,7 +358,11 @@ export class AssetDB extends EventEmitter {
 
                     if (asset instanceof Asset) {
                         const metaFile = asset.source + '.meta';
-                        await this.metaManager.remove(metaFile);
+                        if (this._removedSourceAssets.has(asset)) {
+                            this.metaManager.forget(metaFile);
+                        } else {
+                            await this.metaManager.remove(metaFile);
+                        }
                         this.infoManager.remove(asset.source);
                         this.infoManager.remove(metaFile);
                     }
@@ -378,6 +383,7 @@ export class AssetDB extends EventEmitter {
                 this.dataManager.save();
             }
             asset.action = AssetActionEnum.none;
+            if (asset instanceof Asset) this._removedSourceAssets.delete(asset);
             return true;
             } catch (error) {
                 if (this._externalSnapshotActive) this._externalImportErrors.push(error);
@@ -696,6 +702,36 @@ export class AssetDB extends EventEmitter {
         this.unlock();
         await this.taskManager.waitQueue();
         return asset;
+    }
+
+    /** Retire one registration after its source and metadata were removed by the caller. */
+    async retireRemovedAsset(asset: Asset): Promise<void> {
+        if (this.options.readonly || this._externalSnapshotActive) {
+            throw new Error(`AssetDB cannot retire the removed asset: ${asset.source}`);
+        }
+        await this.lock();
+        try {
+            if (this.path2asset.get(asset.source) !== asset || this.uuid2asset.get(asset.uuid) !== asset) {
+                throw new Error(`AssetDB registration changed before retirement: ${asset.source}`);
+            }
+            this._removedSourceAssets.add(asset);
+            try {
+                this.path2asset.delete(asset.source);
+                this.uuid2asset.delete(asset.uuid);
+                asset.action = AssetActionEnum.delete;
+                asset.task = this.taskManager.addTask(asset);
+                await this.taskManager.waitQueue();
+                if (this._removedSourceAssets.has(asset)) {
+                    throw new Error(`AssetDB deletion task did not complete: ${asset.source}`);
+                }
+            } finally {
+                this._removedSourceAssets.delete(asset);
+                this.taskManager.clear();
+            }
+            await this.save();
+        } finally {
+            this.unlock();
+        }
     }
 
     /**
