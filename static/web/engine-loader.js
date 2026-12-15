@@ -23,12 +23,13 @@ export async function loadEngine(options = {}) {
     // 注入 import map。动态注入外部 src import-map 存在时序问题（System.import 可能
     // 在其 fetch 完成前就解析 'cc'），因此先 fetch 再以内联方式注入，保证同步解析就绪。
     const sources = [
-        '/scripting/engine-dist/import-map.json',
+        '/scripting/engine-dist/import-map.json' + (options.preview ? '?preview=1' : ''),
         '/scripting/x/pack-import-map-url',
         '/scripting/import-map-global',
     ];
     for (const src of sources) {
         const res = await fetch(new URL(src, env.serverURL));
+        if (!res.ok) throw new Error(`加载导入映射失败 ${src} (HTTP ${res.status})`);
         const text = await res.text();
         const script = document.createElement('script');
         script.type = 'systemjs-importmap';

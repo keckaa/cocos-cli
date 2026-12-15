@@ -1,6 +1,6 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { EngineLoader } from './loader';
+import { EngineLoader, type EngineImportMap } from './loader';
 import sharp from 'sharp';
 let hasPreload = false;
 
@@ -26,6 +26,7 @@ async function preload(options: {
      * 引擎分发目录（引擎编译后的目录）
      */
     engineDev: string;
+    importMap?: EngineImportMap;
     /**
      * 引擎可写目录
      */
@@ -73,7 +74,7 @@ async function preload(options: {
         // loader web adapter
         require(resolveNodeAdapter(options.engineRoot, 'web-adapter.js', join('builtin', 'index.js')));
         // init EngineLoader
-        await EngineLoader.init(options.engineDev, options.requiredModules);
+        await EngineLoader.init(options.engineDev, options.requiredModules, options.importMap);
 
         if (options.requiredModules.includes('cc')) {
             // ---- 加载引擎主体 ----

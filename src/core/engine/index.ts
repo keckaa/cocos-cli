@@ -1,27 +1,24 @@
+import { engineImportMap } from './engine-import-map';
+import { StatsQuery } from '@cocos/ccbuild';
 import { engineDevDir } from '../../engine-root';
 import fse from 'fs-extra';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
-import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
+import type { IEngineConfig, IEngineModuleConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
 import { join } from 'path';
 import { cloneDeep } from 'lodash';
-import { deepMerge } from '../configuration/script/utils';
-import { configurationRegistry, IBaseConfiguration } from '../configuration';
+import { resolveEngineConfig } from './module-config';
+import { configurationManager, configurationRegistry, IBaseConfiguration } from '../configuration';
 import { assetManager } from '../assets';
 import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
 import {
-    CUSTOM_PIPELINE_MODULE,
     CUSTOM_PIPELINE_NAME_KEY,
     DEFAULT_CUSTOM_PIPELINE_NAME,
-    deriveGraphicsConfigFromCustomPipeline,
     deriveGraphicsConfigFromModules,
     ensureCustomPipelineMacroConfig,
-    hasOwnConfigKey,
-    mergeGraphicsConfigWithModules,
-    normalizeIncludeModulesWithGraphics,
 } from './graphics-config';
 import {
     queryJointTextureLayoutPreview as createJointTextureLayoutPreview,
@@ -267,13 +264,6 @@ class EngineManager implements IEngine {
         };
     }
 
-    private getSelectedModuleProjectConfig(projectConfig: IEngineProjectConfig) {
-        if (!projectConfig.configs || Object.keys(projectConfig.configs).length === 0) {
-            return undefined;
-        }
-        const globalConfigKey = projectConfig.globalConfigKey || Object.keys(projectConfig.configs)[0];
-        return projectConfig.configs[globalConfigKey];
-    }
     private createModuleConfigCache(): IModuleConfig {
         return {
             moduleDependMap: {},
@@ -411,45 +401,19 @@ class EngineManager implements IEngine {
         });
         this._configInstance = configInstance;
         const syncConfig = () => {
-            const projectConfig = configInstance.getAll() || {};
-            // A project's module list replaces the defaults, including an explicit empty list.
-            const mergedConfig = cloneDeep(
-                deepMerge(configInstance.getDefaultConfig(), projectConfig),
-            ) as IEngineConfig & IEngineProjectConfig;
-            const moduleConfig = this.getSelectedModuleProjectConfig(mergedConfig);
-
-            if (moduleConfig) {
-                if (!Object.prototype.hasOwnProperty.call(projectConfig, 'includeModules')) {
-                    mergedConfig.includeModules = moduleConfig.includeModules;
-                }
-                if (!Object.prototype.hasOwnProperty.call(projectConfig, 'flags')) {
-                    mergedConfig.flags = moduleConfig.flags;
-                }
-                if (!Object.prototype.hasOwnProperty.call(projectConfig, 'noDeprecatedFeatures')) {
-                    mergedConfig.noDeprecatedFeatures = moduleConfig.noDeprecatedFeatures;
-                }
-            }
-            mergedConfig.macroConfig = ensureCustomPipelineMacroConfig(mergedConfig.macroConfig);
-
-            if (hasOwnConfigKey(projectConfig, 'graphics')) {
-                mergedConfig.graphics = mergeGraphicsConfigWithModules(mergedConfig.includeModules, projectConfig.graphics);
-                mergedConfig.includeModules = normalizeIncludeModulesWithGraphics(mergedConfig.includeModules, mergedConfig.graphics);
-            } else if (hasOwnConfigKey(projectConfig, 'customPipeline')) {
-                mergedConfig.graphics = deriveGraphicsConfigFromCustomPipeline(mergedConfig.customPipeline, mergedConfig.includeModules);
-                mergedConfig.includeModules = normalizeIncludeModulesWithGraphics(mergedConfig.includeModules, mergedConfig.graphics);
-            } else {
-                mergedConfig.graphics = deriveGraphicsConfigFromModules(mergedConfig.includeModules);
-            }
-
-            const graphics = mergedConfig.graphics ?? deriveGraphicsConfigFromModules(mergedConfig.includeModules);
-            mergedConfig.graphics = graphics;
-            mergedConfig.customPipeline = graphics.pipeline === CUSTOM_PIPELINE_MODULE;
-            this._config = mergedConfig;
+            this._config = resolveEngineConfig(configInstance.getDefaultConfig(), configInstance.getAll());
         };
         syncConfig();
         configInstance.on('configuration:save', syncConfig);
         this._init = true;
         return this;
+    }
+
+    private stats?: Promise<StatsQuery>;
+
+    async getImportMap(config: IEngineModuleConfig = this.getConfig(), preview = false) {
+        this.stats ??= StatsQuery.create(this.getInfo().typescript.path);
+        return engineImportMap(await this.stats, config, this.moduleConfigCache, preview);
     }
 
     async importEditorExtensions() {
@@ -478,6 +442,7 @@ class EngineManager implements IEngine {
         await preload({
             engineRoot: this._info.typescript.path,
             engineDev: engineDevDir(this._info.typescript.path),
+            importMap: await this.getImportMap(),
             writablePath: info.writablePath,
             requiredModules: [
                 'cc',
@@ -716,6 +681,7 @@ function assetServerAddress(serverURL?: string): string | undefined {
 }
 
 export async function initEngine(enginePath: string, projectPath: string, serverURL?: string) {
+    await configurationManager.initialize(projectPath);
     await Engine.init(enginePath);
     // 这里 importBase 与 nativeBase 用服务器是为了让服务器转换资源真实存放的路径
     await Engine.initEngine({

@@ -5,7 +5,6 @@ import fs from 'fs-extra';
 import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/loader';
 
 import { ImportMap } from '../../builder/@types/protected';
-import { StatsQuery } from '@cocos/ccbuild';
 import * as moduleSystem from '@cocos/module-system';
 
 /**
@@ -81,7 +80,7 @@ export class ProgrammingFacet {
             engine.distRoot, // engineDistRoot
             projectPath
         );
-        await previewFacet._initialize({ engine });
+        await previewFacet._initialize();
         return previewFacet;
     }
 
@@ -169,8 +168,6 @@ export class ProgrammingFacet {
 
     private _systemJsBundleFileName = 'system.js';
 
-    private declare _engineStatsQuery: StatsQuery;
-
     private _quickPackLoader: QuickPackLoader | undefined;
 
     private constructor(
@@ -194,12 +191,7 @@ export class ProgrammingFacet {
         }
     }
 
-    private async _initialize({
-        engine,
-    }: {
-        engine: IEngineOptions;
-    }) {
-        this._engineStatsQuery = await StatsQuery.create(engine.root);
+    private async _initialize() {
         const imports = this._staticImportMap.imports;
 
         imports['cc'] = 'q-bundled:///virtual/cc.js';

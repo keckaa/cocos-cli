@@ -2,6 +2,7 @@ import { SceneReadyChannel } from '../common';
 import { Rpc } from './rpc';
 import { parseCommandLineArgs, resolveSceneAssetBase } from './utils';
 import { Engine } from '../../engine';
+import { configurationManager } from '../../configuration';
 import { join } from 'path';
 import { serviceManager } from './service/service-manager';
 import { installSceneEditorShim } from './editor-shim';
@@ -34,6 +35,7 @@ async function startup() {
     installSceneEditorShim(projectPath);
     serviceManager.initialize(serverURL ?? '');
 
+    await configurationManager.initialize(projectPath);
     await Engine.init(enginePath);
     const libraryPath = join(projectPath, 'library');
     const assetBase = resolveSceneAssetBase(serverURL, libraryPath);

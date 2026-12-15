@@ -10,6 +10,7 @@ import { createHash } from 'crypto';
 import { buildEngine, StatsQuery } from '@cocos/ccbuild';
 import { compareOptions } from '../../utils';
 import { IBuildSeparateEngineCacheOptions, IBuildSeparateEngineOptions, IBuildSeparateEngineResult, IEngineCachePaths, IEnvLimitModule, ISignatureConfig } from '../../../../@types/private';
+import { filterEngineModules } from '../../../../../engine/engine-import-map';
 import { ModuleRenderConfig, IFeatureItem, IModuleItem } from '../../../../../engine/@types/modules';
 
 class EngineCachePaths implements IEngineCachePaths {
@@ -156,24 +157,7 @@ class EngineFeatureQuery {
      */
     filterEngineModules(features: string[]) {
         const ccEnvConstants = this.engineStatsQuery.constantManager.genCCEnvConstants(this.env);
-        const moduleToFallBack: Record<string, string> = {};
-        Object.keys(this.envLimitModule).forEach((moduleId: string) => {
-            if (!features.includes(moduleId)) {
-                return;
-            }
-            const { envList, fallback } = this.envLimitModule[moduleId];
-            const enable = envList.some((env) => ccEnvConstants[env as keyof StatsQuery.ConstantManager.CCEnvConstants]);
-            if (enable) {
-                return;
-            }
-            moduleToFallBack[moduleId] = fallback || '';
-            if (fallback) {
-                features.splice(features.indexOf(moduleId), 1, fallback);
-            } else {
-                features.splice(features.indexOf(moduleId), 1);
-            }
-        });
-        return features;
+        return filterEngineModules(features, this.envLimitModule, ccEnvConstants);
     }
 
     getUnitsOfFeatures(features: string[]) {

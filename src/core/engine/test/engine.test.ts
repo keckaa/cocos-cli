@@ -46,16 +46,25 @@ describe('Engine', () => {
         engine = await Engine.init(GlobalPaths.enginePath);
     });
 
-    it('test engine initEngine', async () => {
-        await engine.initEngine({
-            importBase: join(TestGlobalEnv.projectRoot, 'library'),
-            nativeBase: join(TestGlobalEnv.projectRoot, 'library'),
-            writablePath: join(TestGlobalEnv.projectRoot, 'temp'),
-        });
-        // @ts-ignore
-        expect(cc).toBeDefined();
-        // @ts-ignore
-        expect(ccm).toBeDefined();
+    it('loads the project Spine implementation even when the shared map selects another version', async () => {
+        const config = engine.getConfig();
+        const original = config.includeModules;
+        const version = '4.2';
+        config.includeModules = [...original.filter(id => !id.startsWith('spine-')), 'spine-' + version];
+        try {
+            await engine.initEngine({
+                importBase: join(TestGlobalEnv.projectRoot, 'library'),
+                nativeBase: join(TestGlobalEnv.projectRoot, 'library'),
+                writablePath: join(TestGlobalEnv.projectRoot, 'temp'),
+            });
+            // @ts-ignore
+            expect(cc).toBeDefined();
+            // @ts-ignore
+            expect(ccm).toBeDefined();
+            expect(EngineLoader.getEngineModuleById('cc').sp.SPINE_VERSION).toBe(version);
+        } finally {
+            config.includeModules = original;
+        }
     }, 1000 * 60 * 50);
 
     it('getConfig should expose the selected module config at top level', () => {

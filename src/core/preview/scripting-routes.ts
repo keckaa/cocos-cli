@@ -1,16 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
+import type { IEngineModuleConfig } from '../engine/@types/config';
 import { ENGINE_EDITOR_DIR } from '../../engine-root';
 import { GlobalPaths } from '../../global';
 import { readFileSync } from 'fs';
-import {
-    CUSTOM_PIPELINE_MODULE,
-    deriveGraphicsConfigFromCustomPipeline,
-    hasOwnConfigKey,
-    mergeGraphicsConfigWithModules,
-    normalizeIncludeModulesWithGraphics,
-} from '../engine/graphics-config';
+import { CUSTOM_PIPELINE_MODULE } from '../engine/graphics-config';
+import { resolveEngineConfig } from '../engine/module-config';
 
 function sendQuickPackChunk(res: Response, filePath: string): void {
     // QuickPack may emit chunks under project temp paths used by smoke workspaces.
@@ -55,43 +51,23 @@ function decodePathParam(value: string): string {
     }
 }
 
-async function queryFreshEngineModules(fallbackModules: string[]): Promise<string[]> {
+async function queryFreshEngineModules(): Promise<IEngineModuleConfig> {
+    const { Engine } = await import('../engine');
     try {
-        let modules = fallbackModules;
         const { configurationManager } = await import('../configuration');
-        const fse = await import('fs-extra');
+        const { readJSON } = await import('fs-extra');
         const configPath = await configurationManager.getConfigPath();
-        if (await fse.pathExists(configPath)) {
-            const json = await fse.readJSON(configPath);
-            const engineCfg = json?.engine;
-            if (engineCfg) {
-                // 与 Engine.syncConfig 的解析一致：优先 engine.includeModules；
-                // 否则取选中的模块配置 engine.configs[globalConfigKey].includeModules。
-                let diskModules = Array.isArray(engineCfg.includeModules)
-                    ? engineCfg.includeModules
-                    : undefined;
-                if (!diskModules && engineCfg.configs) {
-                    const key = engineCfg.globalConfigKey || Object.keys(engineCfg.configs)[0];
-                    const selectedModules = engineCfg.configs?.[key]?.includeModules;
-                    diskModules = Array.isArray(selectedModules) ? selectedModules : undefined;
-                }
-                const baseModules = diskModules ?? modules;
-                if (hasOwnConfigKey(engineCfg, 'graphics')) {
-                    const graphics = mergeGraphicsConfigWithModules(baseModules, engineCfg.graphics);
-                    modules = normalizeIncludeModulesWithGraphics(baseModules, graphics);
-                } else if (hasOwnConfigKey(engineCfg, 'customPipeline')) {
-                    const graphics = deriveGraphicsConfigFromCustomPipeline(engineCfg.customPipeline, baseModules);
-                    modules = normalizeIncludeModulesWithGraphics(baseModules, graphics);
-                } else if (diskModules) {
-                    modules = diskModules;
-                }
+        if (await pathExists(configPath)) {
+            const { engine } = await readJSON(configPath);
+            if (engine) {
+                const { includeModules, flags } = resolveEngineConfig(Engine.getConfig(true), engine);
+                return { includeModules, flags };
             }
         }
-        return modules;
     } catch (error) {
         console.debug('[engine/modules] read project config failed, fallback to cached:', error);
-        return fallbackModules;
     }
+    return Engine.getConfig();
 }
 
 function getAssetLibraryBaseUrl(serverBaseUrl: string): string {
@@ -347,10 +323,15 @@ export const scriptingRoutes = [
         url: /^\/scripting\/engine-dist/,
         async handler(req: Request, res: Response, next: NextFunction) {
             try {
+                const relPath = decodeURIComponent(req.path.substring('/scripting/engine-dist'.length));
+                if (relPath === '/import-map.json') {
+                    const { Engine } = await import('../engine');
+                    const config = await queryFreshEngineModules();
+                    res.json(await Engine.getImportMap(config, req.query.preview === '1'));
+                    return;
+                }
                 const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
                 const facet = await waitForProgrammingFacet();
-                let relPath = req.path.substring('/scripting/engine-dist'.length);
-                relPath = decodeURIComponent(relPath);
                 const resourcePath = join(facet.engineDistRoot, relPath);
                 if (await pathExists(resourcePath) && (await stat(resourcePath)).isFile()) {
                     res.sendFile(resourcePath, { dotfiles: 'allow' });
@@ -378,7 +359,7 @@ export const scriptingRoutes = [
             try {
                 const { configurationManager } = await import('../configuration');
                 const fse = await import('fs-extra');
-                const modules = await queryFreshEngineModules(Engine.getModules());
+                const { includeModules: modules } = await queryFreshEngineModules();
                 const customPipeline = modules.includes(CUSTOM_PIPELINE_MODULE);
                 cfg.overrideSettings.rendering.customPipeline = customPipeline;
                 if (customPipeline) {
@@ -430,8 +411,7 @@ export const scriptingRoutes = [
     {
         url: '/scripting/engine/modules',
         async handler(req: Request, res: Response) {
-            const { Engine } = await import('../engine');
-            const modules = await queryFreshEngineModules(Engine.getModules());
+            const { includeModules: modules } = await queryFreshEngineModules();
             res.json(modules);
         },
     },

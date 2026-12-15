@@ -1,4 +1,5 @@
 const mockGetModules = jest.fn();
+const mockGetImportMap = jest.fn();
 const mockGetGameConfig = jest.fn();
 const mockGetConfigPath = jest.fn();
 const mockPathExists = jest.fn();
@@ -10,7 +11,8 @@ const mockScripting = {
 
 jest.mock('../../engine', () => ({
     Engine: {
-        getModules: mockGetModules,
+        getConfig: () => ({ includeModules: mockGetModules() }),
+        getImportMap: mockGetImportMap,
         getGameConfig: mockGetGameConfig,
     },
 }));
@@ -94,6 +96,22 @@ describe('preview scripting routes', () => {
 
         expect(res.sendFile).not.toHaveBeenCalled();
         expect(next).toHaveBeenCalledWith();
+    });
+
+    it.each(['1', undefined])('serves the selected project map instead of the last shared map (preview=%s)', async preview => {
+        const path = '/scripting/engine-dist/import-map.json';
+        const route = scriptingRoutes.find(({ url }) => url instanceof RegExp && url.test(path));
+        const selected = { includeModules: ['spine-4.2'], flags: { LOAD_SPINE_MANUALLY: true } };
+        mockReadJSON.mockResolvedValue({ engine: { globalConfigKey: 'b', configs: {
+            a: { includeModules: ['spine-3.8'] }, b: selected,
+        } } });
+        const map = { imports: { cc: 'q-bundled:///virtual/cc.js' } };
+        mockGetImportMap.mockResolvedValue(map);
+        const res = { json: jest.fn(), sendFile: jest.fn() };
+        await route!.handler({ path, query: { preview } } as any, res as any, jest.fn());
+        expect(mockGetImportMap).toHaveBeenCalledWith(selected, preview === '1');
+        expect(res.json).toHaveBeenCalledWith(map);
+        expect(res.sendFile).not.toHaveBeenCalled();
     });
 
     it('normalizes disk graphics settings when serving engine modules', async () => {

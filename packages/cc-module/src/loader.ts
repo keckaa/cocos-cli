@@ -1,4 +1,5 @@
-import { join, resolve } from 'path';
+import { readFileSync } from 'fs';
+import { dirname, resolve } from 'path';
 import Module from 'module';
 
 export interface IEngineLoader {
@@ -10,12 +11,13 @@ const ModuleInternal = Module as typeof Module & {
     _load(this: Module, request: string): void;
 };
 
-const modulePrototype = Module.prototype as typeof Module.prototype & {
-    _compile(content: string, filename: string): unknown;
-};
+export interface EngineImportMap {
+    imports: Record<string, string>;
+}
 
+const importMapRead = "JSON.parse(fs__default['default'].readFileSync(importMapFile, 'utf8'))";
 const dollar = '$';
-const virtualPrerequisiteAnchor = `applyImportMap(System, importMap, require${dollar}${dollar}7.pathToFileURL(importMapFile).href);\n`;
+const virtualPrerequisiteAnchor = `applyImportMap(System, importMap, require${dollar}${dollar}7.pathToFileURL(importMapFile).href);`;
 const virtualPrerequisiteHook = `
         const originalInstantiate = System.instantiate.bind(System);
         System.instantiate = function (url, parentUrl) {
@@ -24,27 +26,33 @@ const virtualPrerequisiteHook = `
                     return { setters: [], execute () {} };
                 }]);
             }
+            if (url.startsWith('q-bundled:///') && !System.registerRegistry[url]) {
+                throw new Error('引擎主包缺少模块，请检查引擎版本与编译结果 ' + url);
+            }
             return originalInstantiate(url, parentUrl);
         };
 
 `;
 
-/** 3.8.8 编辑器包在非 EDITOR 模式下会 import virtual:///prerequisite-imports。4.0 loader 没有这段锚点，不会改。 */
-function loadEditorLoader(engineDevPath: string): IEngineLoader {
-    const loaderPath = resolve(join(engineDevPath, 'editor'), 'loader.js');
-    const originalCompile = modulePrototype._compile;
-    modulePrototype._compile = function (content: string, filename: string) {
-        if (filename === loaderPath && content.includes(virtualPrerequisiteAnchor) && !content.includes('virtual:///prerequisite-imports/')) {
-            const inserted = virtualPrerequisiteAnchor + virtualPrerequisiteHook;
-            content = content.replace(virtualPrerequisiteAnchor, () => inserted);
+// Keep the real filename as the base for the bundle and ./external URLs. Compile
+// only this loader instance, without changing Node's global compilation hook.
+function loadEditorLoader(engineDevPath: string, importMap?: EngineImportMap): IEngineLoader {
+    const loaderPath = resolve(engineDevPath, 'editor', 'loader.js');
+    let source = readFileSync(loaderPath, 'utf8');
+    if (importMap) {
+        if (!source.includes(importMapRead) || !source.includes(virtualPrerequisiteAnchor)) {
+            throw new Error(`无法为当前工程设置引擎模块映射，请检查 Creator 3.8.8 加载器 ${loaderPath}`);
         }
-        return originalCompile.call(this, content, filename);
-    };
-    try {
-        return (require(loaderPath) as { default: IEngineLoader }).default;
-    } finally {
-        modulePrototype._compile = originalCompile;
+        source = source.replace(importMapRead, 'projectImportMap');
     }
+    if (!source.includes('virtual:///prerequisite-imports/')) {
+        source = source.replace(virtualPrerequisiteAnchor, () => virtualPrerequisiteAnchor + virtualPrerequisiteHook);
+    }
+    // Use the same JS realm as the Node adapter (window, CC_CLI and EditorExtends).
+    const loader = { exports: {} as { default: IEngineLoader } };
+    const execute = new Function('exports', 'require', 'module', '__filename', '__dirname', 'projectImportMap', source);
+    execute(loader.exports, Module.createRequire(loaderPath), loader, loaderPath, dirname(loaderPath), importMap);
+    return loader.exports.default;
 }
 
 export class EngineLoader {
@@ -59,12 +67,8 @@ export class EngineLoader {
 
     private static loader: IEngineLoader | undefined;
 
-    private static createEngineLoader(engineDevPath: string): IEngineLoader {
-        return loadEditorLoader(engineDevPath);
-    }
-
-    public static async init(engineDevPath: string, modules: string[]) {
-        this.loader = this.createEngineLoader(engineDevPath);
+    public static async init(engineDevPath: string, modules: string[], importMap?: EngineImportMap) {
+        this.loader = loadEditorLoader(engineDevPath, importMap);
         await this.requiredModules(modules);
 
         const vendorResolveFilename = ModuleInternal._resolveFilename;
@@ -106,6 +110,7 @@ export class EngineLoader {
             try {
                 EngineLoader.engineModules[module] = await this.loader!.import(module);
             } catch (e) {
+                if (module === 'cc') throw e;
                 console.error(`Failed to load engine module: ${module}  e: ${e}`);
             }
         }

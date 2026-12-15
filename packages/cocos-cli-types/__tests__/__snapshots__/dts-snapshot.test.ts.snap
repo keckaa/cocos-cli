@@ -10454,7 +10454,6 @@ export declare class ProgrammingFacet {
     private _engineDistRoot;
     private _systemJsHomeDir;
     private _systemJsBundleFileName;
-    private _engineStatsQuery;
     private _quickPackLoader;
     private constructor();
     private _getQuickPackLoader;
@@ -11123,7 +11122,6 @@ export declare class ProgrammingFacet {
     private _engineDistRoot;
     private _systemJsHomeDir;
     private _systemJsBundleFileName;
-    private _engineStatsQuery;
     private _quickPackLoader;
     private constructor();
     private _getQuickPackLoader;
