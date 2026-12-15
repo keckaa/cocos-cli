@@ -46,6 +46,8 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    `npm run resolve-engine` reads the 3.8.8 JavaScript engine selected in the local Cocos Creator settings and writes it to `engine` in `config.local.json`. If that directory is a git repository, it then runs `git pull --ff-only` and finishes only after the pull returns.
 
+   Installing dependencies does not compile the engine. For a custom engine, set `engine` in `config.local.json` and run `npm run compiler:engine`. This uses Creator 3.8.8 registered in Dashboard and skips unchanged inputs and outputs. The built-in engine comes precompiled.
+
 3. **Update**
 
    ```bash

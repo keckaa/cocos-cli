@@ -35,7 +35,7 @@ function toConfigPath(enginePath) {
     return path.resolve(enginePath).replace(/\\/g, '/');
 }
 
-function resolveBuiltinEngine(homeDir) {
+function resolveCreatorInstall(homeDir) {
     const editorJson = path.join(homeDir, '.Cocos', 'profiles', 'editor.json');
     const data = readJson(editorJson);
     const list = data && data.editor && data.editor.Creator3D;
@@ -56,7 +56,24 @@ function resolveBuiltinEngine(homeDir) {
     if (typeof unzipDist !== 'string' || unzipDist.trim() === '') {
         throw new ResolveEngineError(`${editorJson} 的 ${REQUIRED_ENGINE_VERSION} 缺少 unzipDist。`);
     }
-    return path.resolve(unzipDist, 'resources', 'resources', '3d', 'engine');
+    return path.resolve(unzipDist);
+}
+
+function creatorPaths(install, platform = process.platform) {
+    if (platform === 'darwin') {
+        const app = install.endsWith('.app') ? install : path.join(install, 'CocosCreator.app');
+        const contents = path.join(app, 'Contents');
+        return {
+            executable: path.join(contents, 'MacOS', 'CocosCreator'),
+            resources: path.join(contents, 'Resources'),
+        };
+    }
+    return { executable: path.join(install, 'CocosCreator.exe'), resources: path.join(install, 'resources') };
+}
+
+function resolveBuiltinEngine(homeDir) {
+    const { resources } = creatorPaths(resolveCreatorInstall(homeDir));
+    return path.join(resources, 'resources', '3d', 'engine');
 }
 
 function resolveJavascriptEngine(homeDir) {
@@ -166,4 +183,6 @@ module.exports = {
     REQUIRED_ENGINE_VERSION,
     ResolveEngineError,
     resolveAndWrite,
+    resolveCreatorInstall,
+    creatorPaths,
 };

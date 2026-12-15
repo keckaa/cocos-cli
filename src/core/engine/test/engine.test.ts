@@ -1,6 +1,7 @@
 import { Engine, IEngine } from '../index';
 import { join } from 'path';
 import { EngineLoader } from 'cc/loader.js';
+import { GlobalPaths } from '../../../global';
 import { TestGlobalEnv } from '../../../tests/global-env';
 import type { IEngineProjectConfig } from '../@types/config';
 import { configurationManager } from '../../configuration';
@@ -42,7 +43,7 @@ describe('Engine', () => {
     beforeEach(async () => {
         await configurationManager.initialize(TestGlobalEnv.projectRoot);
         // 在每个测试用例之前初始化 engine
-        engine = await Engine.init(TestGlobalEnv.engineRoot);
+        engine = await Engine.init(GlobalPaths.enginePath);
     });
 
     it('test engine initEngine', async () => {

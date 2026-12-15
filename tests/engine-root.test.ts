@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { EngineRootError, resolveEngineRoot } from '../src/engine-root';
+import { ENGINE_EDITOR_DIR, engineDevDir, EngineRootError, resolveEngineRoot } from '../src/engine-root';
 
 function writeEngine(root: string, version: string) {
     mkdirSync(root, { recursive: true });
@@ -34,6 +34,16 @@ describe('resolveEngineRoot', () => {
         writeEngine(engine, '4.0.0-alpha.36');
         writeFileSync(join(workspace, 'config.local.json'), JSON.stringify({ engine }));
         expect(() => resolveEngineRoot(workspace)).toThrow(/需要 3\.8\.8/);
+    });
+
+    test('相对路径以 CLI 根目录为准，忽略残留的 dev-cli/web', () => {
+        const engine = join(workspace, '测试 引擎');
+        writeEngine(engine, '3.8.8');
+        mkdirSync(join(engine, 'bin/.cache/dev-cli/web'), { recursive: true });
+        writeFileSync(join(workspace, 'config.local.json'), JSON.stringify({ engine: './测试 引擎' }));
+        expect(resolveEngineRoot(workspace)).toBe(engine);
+        expect(engineDevDir(engine)).toBe(join(engine, 'bin/.cache/dev'));
+        expect(join(engine, ENGINE_EDITOR_DIR)).toBe(join(engineDevDir(engine), 'editor'));
     });
 
     test('3.8.8 引擎目录可以解析', () => {

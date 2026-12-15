@@ -1,37 +1,14 @@
-const fse = require('fs-extra');
-const path = require('path');
-const utils = require('./utils');
+const fs = require('node:fs');
+const path = require('node:path');
 
-if (!utils.hasDevelopmentEnvironment()) return;
+// Source checkouts can compile before npm run build. Release packages only ship dist.
+const source = fs.existsSync(path.join(__dirname, '../src/core/engine/compile-process.ts'));
+if (source) require('tsx/cjs');
+const { startCompileEngineProcess } = require(source
+    ? '../src/core/engine/compile-process'
+    : '../dist/core/engine/compile-process');
 
-(async () => {
-    utils.logTitle('Compiler engine');
-
-    const args = process.argv.slice(2);
-    const isForce = args.includes('--force');
-
-    const engine = path.join(__dirname, '..', 'packages', 'engine');
-    const hasDev =fse.existsSync(path.join(engine, 'bin', '.cache', 'dev-cli'));
-
-    if (hasDev && !isForce) {
-        console.log('[Skip] compiler engine');
-        return;
-    }
-
-    try {
-        // tsc engine-compiler
-        const sourceDir = path.join(__dirname, '../packages/engine-compiler');
-        fse.removeSync(path.join(sourceDir, 'dist'));
-        utils.runTscCommand(sourceDir);
-        console.log('tsc', sourceDir);
-
-        // 编译引擎
-        const { compileEngine } = require('../packages/engine-compiler/dist/index');
-        await compileEngine(engine);
-
-        // compile for web
-        await compileEngine(engine, true);
-    } catch (error) {
-        console.log(error);
-    }
-})();
+startCompileEngineProcess(process.argv.includes('--force')).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+});

@@ -2,7 +2,8 @@ import { join } from 'path';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import type { Component, Node } from 'cc';
-import { TestGlobalEnv } from '../../../tests/global-env';
+import { engineDevDir } from '../../../engine-root';
+import { GlobalPaths } from '../../../global';
 import type { IEditorSessionSnapshot } from '../scene-process/service/core/editor-session';
 
 const engineModules = [
@@ -30,8 +31,8 @@ describe('Serialized node data with the real engine', () => {
         await Engine.importEditorExtensions();
         const { default: preload } = await import('cc/preload');
         await preload({
-            engineRoot: TestGlobalEnv.engineRoot,
-            engineDev: join(TestGlobalEnv.engineRoot, 'bin/.cache/dev-cli'),
+            engineRoot: GlobalPaths.enginePath,
+            engineDev: engineDevDir(GlobalPaths.enginePath),
             writablePath,
             requiredModules: engineModules,
         });
@@ -420,6 +421,15 @@ describe('Serialized node data with the real engine', () => {
     describe('Prefab reference persistence', () => {
         let scene: import('cc').Scene;
         let asset: import('cc').Prefab;
+        let prefabUtils: typeof import('../scene-process/service/prefab/utils')['prefabUtils'];
+
+        // 与 node-create 中的场景创建流程一致，3.8.8 的 instantiate 本身不创建实例记录。
+        function instantiatePrefab() {
+            const node = engine.instantiate(asset);
+            node['_prefab']!.instance ??= prefabUtils.createPrefabInstance();
+            return node;
+        }
+
         let prefabNodes: typeof import('../scene-process/service/prefab/node')['nodeOperation'];
         let services: typeof import('../scene-process/service/core');
         let sceneUtils: typeof import('../scene-process/service/scene/utils')['sceneUtils'];
@@ -431,6 +441,7 @@ describe('Serialized node data with the real engine', () => {
 
         beforeEach(async () => {
             services = await import('../scene-process/service/core');
+            prefabUtils = (await import('../scene-process/service/prefab/utils')).prefabUtils;
             prefabNodes = (await import('../scene-process/service/prefab/node')).nodeOperation;
             sceneUtils = (await import('../scene-process/service/scene/utils')).sceneUtils;
             await import('../scene-process/service/undo');
@@ -522,7 +533,7 @@ describe('Serialized node data with the real engine', () => {
         /** 创建已有节点及其 Prefab 引用记录，检查 Undo 和回滚是否误删这些记录 */
         const addExistingReference = () => {
             const existing = new engine.Node('Existing');
-            const prefab = engine.instantiate(asset);
+            const prefab = instantiatePrefab();
             prefab.name = 'ExistingPrefab';
             existing.parent = scene;
             prefab.parent = scene;
@@ -541,10 +552,10 @@ describe('Serialized node data with the real engine', () => {
          */
         const createData = (prefabSource = false) => {
             const source = new engine.Scene('Source');
-            const a = prefabSource ? engine.instantiate(asset) : new engine.Node('A');
+            const a = prefabSource ? instantiatePrefab() : new engine.Node('A');
             a.name = 'A';
             a.parent = source;
-            const b = engine.instantiate(asset);
+            const b = instantiatePrefab();
             b.name = 'B';
             b.parent = source;
 
@@ -695,7 +706,7 @@ describe('Serialized node data with the real engine', () => {
             outerInfo.instance.fileId = 'outer-instance';
             outer['_prefab'] = outerInfo;
 
-            const inner = engine.instantiate(asset);
+            const inner = instantiatePrefab();
             inner.name = 'Inner';
             inner.parent = outer;
             inner['_prefab']!.instance!.prefabRootNode = outer;
@@ -741,7 +752,6 @@ describe('Serialized node data with the real engine', () => {
         });
 
         it('detaches a copied nested prefab from its previous owner in resolve mode', async () => {
-            const { prefabUtils } = await import('../scene-process/service/prefab/utils');
             const { outer, inner } = createNestedSource();
             const sceneSpy = jest.spyOn(engine.director, 'getScene').mockReturnValue(scene);
 

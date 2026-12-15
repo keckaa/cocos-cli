@@ -19,9 +19,6 @@ async function runPostinstall(env = {}, development = true) {
     };
     const requireMock = name => {
         if (name === './utils') return utils;
-        if (name === 'readline') return {
-            createInterface: () => ({ question: (_prompt, answer) => answer('n'), close() {} }),
-        };
         throw new Error(`Unexpected dependency: ${name}`);
     };
     const execute = vm.runInNewContext(wrap(source), {
@@ -41,7 +38,6 @@ function scripts(calls) {
 }
 
 const preparation = [
-    './workflow/compiler-engine.js',
     './workflow/build-cc-module.js',
     './workflow/generate-i18n-types.js',
 ];
@@ -61,14 +57,12 @@ test('only an explicit true defers the postinstall build', async () => {
     ]);
 });
 
-test('deferring the CLI build preserves forced preparation and minimal downloads', async () => {
+test('even FORCE_UPDATE never compiles the engine and still honors minimal downloads', async () => {
     const calls = await runPostinstall({
         COCOS_SKIP_POSTINSTALL_BUILD: 'true', FORCE_UPDATE: 'true', MINIMAL_DOWNLOAD_TOOLS: 'true',
     });
-    assert.equal(calls.length, 4);
-    assert.ok(calls.every(call => call.command === 'node' && call.args.includes('--force')));
-    assert.ok(calls[0].args.includes('--max-old-space-size=8192'));
-    assert.deepEqual(calls.at(-1).args, ['./workflow/download-tools.js', '--force', '--minimal']);
+    assert.deepEqual(scripts(calls), [...preparation, './workflow/download-tools.js']);
+    assert.deepEqual(calls.at(-1).args, ['./workflow/download-tools.js', '--minimal']);
 });
 
 test('non-development installations remain a no-op', async () => {

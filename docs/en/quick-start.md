@@ -31,6 +31,8 @@ npm run build
 npm link
 ```
 
+Installing dependencies does not compile the engine. For a custom engine, set `engine` in `config.local.json` and run `npm run compiler:engine`. This uses Creator 3.8.8 registered in Dashboard and skips unchanged inputs and outputs. The built-in engine comes precompiled.
+
 ### 3. ✅ Verify Installation
 
 ```bash

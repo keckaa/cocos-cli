@@ -8,11 +8,11 @@ const root = path.resolve(__dirname, '../..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-animation-library-'));
 
 async function run(scenario) {
-    const engineRoot = require(path.join(root, 'src/engine-root')).resolveEngineRoot(root);
-    const devCli = path.join(engineRoot, 'bin/.cache/dev-cli');
+    const { resolveEngineRoot, engineDevDir } = require(path.join(root, 'src/engine-root'));
+    const engineRoot = resolveEngineRoot(root);
     await require('cc/preload').default({
         engineRoot,
-        engineDev: fs.existsSync(devCli) ? devCli : path.join(engineRoot, 'bin/.cache/dev'),
+        engineDev: engineDevDir(engineRoot),
         writablePath: scratch,
         requiredModules: ['cc', 'cc/editor/populate-internal-constants', 'cc/editor/serialization',
             'cc/editor/new-gen-anim', 'cc/editor/embedded-player', 'cc/editor/exotic-animation'],

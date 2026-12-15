@@ -38,6 +38,7 @@ repo.json
 node_modules/**
 @types/**
 packages/engine/node_modules/**
+packages/engine-compiler/**
 packages/platforms/*/src/**
 packages/asset-db/source/**
 packages/asset-db/test/**
@@ -72,7 +73,7 @@ docs/dev/**
 # ===========================================
 # 工作流和脚本
 # ===========================================
-workflow/!(postinstall|utils|electron-rebuild|node-gyp-rebuild).js
+workflow/!(postinstall|compiler-engine|resolve-engine|utils|electron-rebuild|node-gyp-rebuild).js
 
 # ===========================================
 # 发布和构建产物

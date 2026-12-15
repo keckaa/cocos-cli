@@ -1,25 +1,16 @@
-import { existsSync } from 'fs';
+import { ENGINE_EDITOR_DIR } from '../../../engine-root';
 import { join } from 'path';
 import { ProgrammingFacet } from './Facet';
 
 let programmingFacet: ProgrammingFacet | null = null;
 let createProgrammingFacetPromise: Promise<ProgrammingFacet> | null = null;
 
-/** 4.0 浏览器引擎在 dev-cli/web；3.8.8 编辑器包在 dev/editor。 */
-function resolveEngineDistRoot(enginePath: string): string {
-    const devCliWeb = join(enginePath, 'bin', '.cache', 'dev-cli', 'web');
-    if (existsSync(devCliWeb)) {
-        return devCliWeb;
-    }
-    return join(enginePath, 'bin', '.cache', 'dev', 'editor');
-}
-
 export async function createProgrammingFacet(enginePath: string, projectPath: string, features: string[]) {
     if (!programmingFacet) {
         programmingFacet = await ProgrammingFacet.create(
             {
                 root: enginePath,
-                distRoot: resolveEngineDistRoot(enginePath),
+                distRoot: join(enginePath, ENGINE_EDITOR_DIR),
                 baseUrl: '/scripting/engine',
                 features,
             },

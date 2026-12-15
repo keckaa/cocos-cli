@@ -1,18 +1,11 @@
+# 3.8.8 引擎编译与加载
 
-## 文件夹结构说明
+CLI 运行、脚本服务和编译命令共用 CLI 根目录下的 `config.local.json` 的 `engine`。相对路径以该目录为基准。内置引擎使用随 Creator 安装的产物，编译命令只用于自定义引擎。
 
-@types - 类型定义
-[compiler](compiler) 调用 **@cocos/quick-compiler** 与 **@cocos/ccbuild** 去编译引擎 
-[modules](modules) 之前适配编辑器的模块，关键是 preload，preload 去加载引擎
+1. 在 Dashboard 登记 Creator 3.8.8，准备好同版本自定义引擎及其依赖。
+2. 手动配置 `engine`，或运行 `npm run resolve-engine` 读取 Creator 设置。后者还会对 Git 引擎目录执行 `git pull --ff-only`。
+3. 确认 Creator 没有同时编译该引擎，执行 `npm run compiler:engine`。命令本身不拉取源码。它调用 Creator 自带编译器，使用引擎默认模块配置，一次生成 `bin/.cache/dev/editor` 和 `preview`。CLI 通过 `cc/preload` 加载 Editor 产物。
 
-## 目前需求：
+校验记录按引擎真实路径保存在用户目录的 `.cocos-cli/engine`。首次没有可信记录时会重建。之后根据 QuickCompiler 记录的依赖、编译配置和运行产物判断是否跳过，普通源码变更交给 Creator 增量编译。需要完整重建时执行 `npm run compiler:engine -- --force`。
 
-**quick-compiler** + **ccbuild** 编译 **engine** 后的代码能跑在 node 环境下
-
-## 验证方式
-
-1. cd 到 cocos-cli 目录 npm i 安装
-2. tsc 或者 npm run build
-3. 修改 engine.test 中的 MOCK_ENGINE_PATH 与 MOCK_PROJECT_PATH 路径
-4. npm run test 跑单元测试
-5. 查看结果
+编译会更新自定义引擎的 `bin/.cache/dev`。如果仓库跟踪该目录，Git 会显示产物变动。安装 CLI 依赖、构建 CLI 和启动 MCP 均不触发引擎编译。

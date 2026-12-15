@@ -31,6 +31,8 @@ npm run build
 npm link
 ```
 
+安装依赖不会编译引擎。使用自定义引擎时，在配置好 `config.local.json` 的 `engine` 后运行 `npm run compiler:engine`。它使用 Dashboard 登记的 Creator 3.8.8，输入和产物未变化时跳过。内置引擎直接使用已有产物。
+
 ### 3. ✅ 验证安装
 
 ```bash

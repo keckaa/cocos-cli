@@ -1,51 +1,39 @@
-import { join } from 'path';
-import { fork } from 'child_process';
+import { spawn } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { GlobalPaths } from '../../global';
+import { engineDevDir, REQUIRED_ENGINE_VERSION } from '../../engine-root';
+import { createDefaultEngineModuleSettings } from './module-config-defaults';
 
-/**
- * 在独立的子进程中运行引擎编译
- * 这样可以避免繁重的 babel 转译阻塞主进程事件循环
- */
-export function startCompileEngineProcess(force: boolean = false): Promise<void> {
-    return new Promise((resolve, reject) => {
-        // 根据运行环境决定是使用 ts-node 还是直接执行 js
-        const isTsNode = (process as any)[Symbol.for('ts-node.register.instance')] || process.env.TS_NODE_DEV;
-        
-        let workerPath = join(__dirname, 'compile-worker.ts');
-        const execArgv = [...process.execArgv];
-        
-        // 如果是编译后的环境
-        if (!__filename.endsWith('.ts')) {
-            workerPath = join(__dirname, 'compile-worker.js');
-        } else if (!isTsNode && __filename.endsWith('.ts')) {
-            // ts 环境但没有直接注册 ts-node（比如被某些 runner 调用）
-            execArgv.push('-r', 'ts-node/register');
-        }
+const { resolveCreatorInstall, creatorPaths } = require('../../../workflow/resolve-engine.js');
 
-        console.log(`🚀 启动引擎编译子进程...`);
-        const worker = fork(workerPath, [], {
+/** Run Creator's own compiler in a separate process, without launching the editor UI. */
+export async function startCompileEngineProcess(force = false): Promise<void> {
+    const install = resolveCreatorInstall(homedir());
+    const { executable, resources } = creatorPaths(install);
+    if (!existsSync(executable)) {
+        throw new Error(`未找到 Creator ${REQUIRED_ENGINE_VERSION} 可执行文件 ${executable}`);
+    }
+    const root = realpathSync(GlobalPaths.enginePath);
+    const builtin = join(resources, 'resources', '3d', 'engine');
+    if (existsSync(builtin) && realpathSync(builtin) === root) {
+        throw new Error('不能在 Creator 安装目录内编译内置引擎，请配置自定义 3.8.8 引擎。');
+    }
+    const settings = createDefaultEngineModuleSettings(root);
+    const args = [join(__dirname, 'compile-worker.js'), root, engineDevDir(root), REQUIRED_ENGINE_VERSION, JSON.stringify(settings)];
+    if (force) args.push('--force');
+    console.log(`Creator ${REQUIRED_ENGINE_VERSION} 引擎编译目录 ${root}`);
+    await new Promise<void>((resolve, reject) => {
+        const child = spawn(executable, ['--max-old-space-size=8192', ...args], {
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
             stdio: 'inherit',
-            execArgv,
+            windowsHide: true,
         });
-
-        worker.on('message', (message: any) => {
-            if (message.type === 'done') {
-                resolve();
-            } else if (message.type === 'error') {
-                reject(new Error(`[Worker Error] ${message.message}\n${message.stack}`));
-            }
+        child.once('error', reject);
+        child.once('close', (code, signal) => {
+            if (code === 0) resolve();
+            else reject(new Error(`Creator 引擎编译失败 (${signal ?? code})`));
         });
-
-        worker.on('error', (err) => {
-            reject(err);
-        });
-
-        worker.on('exit', (code) => {
-            if (code !== 0 && code !== null) {
-                reject(new Error(`Engine compile worker exited with code ${code}`));
-            }
-        });
-
-        // 告诉 worker 开始编译
-        worker.send({ type: 'start', force });
     });
 }

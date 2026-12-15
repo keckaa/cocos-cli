@@ -105,7 +105,7 @@ jobs:
 
       - name: Verify test scheduling
         run: |
-          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs
+          node --test workflow/test-runner.test.cjs workflow/postinstall.test.cjs workflow/compiler-engine.test.cjs
           npm run test:groups
 
       - name: Restore Jest cache

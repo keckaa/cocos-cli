@@ -5,7 +5,7 @@ import { join } from 'path';
 import { REQUIRED_ENGINE_VERSION } from '../src/engine-root';
 
 const nodeRequire = createRequire(__filename);
-const { resolveAndWrite, ResolveEngineError, REQUIRED_ENGINE_VERSION: scriptVersion } = nodeRequire('../workflow/resolve-engine.js');
+const { creatorPaths, resolveAndWrite, ResolveEngineError, REQUIRED_ENGINE_VERSION: scriptVersion } = nodeRequire('../workflow/resolve-engine.js');
 
 function writeEngine(root: string, version: string) {
     mkdirSync(root, { recursive: true });
@@ -64,9 +64,24 @@ describe('resolveAndWrite', () => {
         expect(readConfig(workspace)).toEqual({ engine: engine.replace(/\\/g, '/') });
     });
 
+    test('Windows 和 macOS 从同一安装目录定位可执行文件及资源', () => {
+        const install = join(home, '创作 工具', '3.8.8');
+        expect(creatorPaths(install, 'win32')).toEqual({
+            executable: join(install, 'CocosCreator.exe'),
+            resources: join(install, 'resources'),
+        });
+        const app = join(install, 'CocosCreator.app');
+        expect(creatorPaths(install, 'darwin')).toEqual({
+            executable: join(app, 'Contents', 'MacOS', 'CocosCreator'),
+            resources: join(app, 'Contents', 'Resources'),
+        });
+        expect(creatorPaths(app, 'darwin')).toEqual(creatorPaths(install, 'darwin'));
+    });
+
     test('内置引擎使用 Creator 3.8.8 安装目录', () => {
         const install = join(home, 'Creator', '3.8.8');
-        const builtin = join(install, 'resources', 'resources', '3d', 'engine');
+        const resources = process.platform === 'darwin' ? join(install, 'CocosCreator.app', 'Contents', 'Resources') : join(install, 'resources');
+        const builtin = join(resources, 'resources', '3d', 'engine');
         writeEngine(builtin, '3.8.8');
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: true } } },

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import path, { isAbsolute, join, relative } from 'path';
 import { pathExists, stat, readFile } from 'fs-extra';
+import { ENGINE_EDITOR_DIR } from '../../engine-root';
 import { GlobalPaths } from '../../global';
 import { readFileSync } from 'fs';
 import {
@@ -592,9 +593,9 @@ export const scriptingRoutes = [
 
                 // If not found, try project temp engine target
                 if (!(await pathExists(resourcePath))) {
-                    const engineDistBase = '/bin/.cache/dev-cli/web';
+                    const engineDistBase = '/' + ENGINE_EDITOR_DIR;
                     let projectorRelPath = relPath;
-                    if (relPath.startsWith(engineDistBase)) {
+                    if (relPath.startsWith(engineDistBase + '/')) {
                         projectorRelPath = relPath.substring(engineDistBase.length);
                     }
                     resourcePath = join(scripting.projectPath, 'temp', 'programming', 'packer-driver', 'targets', 'preview', projectorRelPath).replace(/\\/g, '/');

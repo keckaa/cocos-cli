@@ -38,7 +38,7 @@ runs:
     - name: Install dependencies
       shell: bash
       env:
-        # postinstall still prepares the engine, cc modules, i18n types and tools.
+        # postinstall prepares cc modules, i18n types and tools without compiling a user engine.
         # Build the CLI once, in the explicit step below, after tools are ready.
         COCOS_SKIP_POSTINSTALL_BUILD: 'true'
         COCOS_STRICT_TOOL_DOWNLOADS: 'true'

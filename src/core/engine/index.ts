@@ -1,3 +1,4 @@
+import { engineDevDir } from '../../engine-root';
 import fse from 'fs-extra';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
@@ -65,15 +66,6 @@ const Backends2D = {
 // 所以界面上的 勾选动作 和 状态判断 都要忽略这个列表的数据，从 3.8.6 开始我将这个 ignoreKeys 改成 ignoreModules 从 视图层移到主进程
 // 直接在数据源上过滤掉，减少 视图层的判断
 const ignoreModules = ['custom-pipeline-post-process'];
-
-/** 4.0 的 CLI 编译产物是 dev-cli；3.8.8 编辑器编译产物是 dev。 */
-function resolveEngineDevCache(engineRoot: string): string {
-    const devCli = join(engineRoot, 'bin', '.cache', 'dev-cli');
-    if (existsSync(devCli)) {
-        return devCli;
-    }
-    return join(engineRoot, 'bin', '.cache', 'dev');
-}
 
 function extractMacros(expression: string): string[] {
     // envCondition uses a small "$MACRO || $MACRO" grammar shared with the engine compiler.
@@ -484,7 +476,7 @@ class EngineManager implements IEngine {
         await this.importEditorExtensions();
         await preload({
             engineRoot: this._info.typescript.path,
-            engineDev: resolveEngineDevCache(this._info.typescript.path),
+            engineDev: engineDevDir(this._info.typescript.path),
             writablePath: info.writablePath,
             requiredModules: [
                 'cc',
