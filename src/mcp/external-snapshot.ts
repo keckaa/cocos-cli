@@ -38,7 +38,7 @@ export const ExternalSnapshotReceiptSchema = z.object({
 }).strict();
 export type ExternalSnapshotReceipt = z.infer<typeof ExternalSnapshotReceiptSchema>;
 export interface ExternalSnapshotCapability {
-    schemaVersion: 1; instanceId: string; projectRoot: string;
+    schemaVersion: 2; instanceId: string; projectRoot: string;
     build: { commit: string; sha256: string }; environmentDigest: string; environment: ExternalSnapshotEnvironment;
 }
 export interface ExternalSnapshotState {
@@ -67,7 +67,7 @@ export class ExternalSnapshotService {
     private activeRequestId: string | null = null;
     private readonly requests = new Map<string, RequestRecord>();
     public readonly capability: Readonly<ExternalSnapshotCapability>;
-    public constructor(capability: ExternalSnapshotCapability, private readonly assertLoadedEnvironment?: () => void,
+    public constructor(capability: ExternalSnapshotCapability, private readonly assertLoadedEnvironment?: () => void | Promise<void>,
         private readonly isMutationBusy: () => boolean = () => false) {
         this.capability = Object.freeze({ ...capability, build: Object.freeze({ ...capability.build }), environment: Object.freeze({ ...capability.environment }) });
     }
@@ -86,11 +86,11 @@ export class ExternalSnapshotService {
         const inputDigest = createHash('sha256').update(JSON.stringify({ schemaVersion: 1, entries })).digest('hex');
         if (inputDigest !== request.snapshot.digest) throw new Error('External snapshot input digest differs');
         return this.track('prepare', request.requestId, request, async () => {
-            this.assertLoadedEnvironment?.();
+            if (this.assertLoadedEnvironment) await this.assertLoadedEnvironment();
             const result = await action({ schemaVersion: 1, projectRoot: capability.projectRoot,
                 environmentDigest: capability.environmentDigest, expectedSnapshotDigest: request.snapshot.digest,
                 entries, ...(request.allowedGeneratedMetadataPaths ? { allowedGeneratedMetadataPaths: request.allowedGeneratedMetadataPaths } : {}) });
-            this.assertLoadedEnvironment?.();
+            if (this.assertLoadedEnvironment) await this.assertLoadedEnvironment();
             const receipt = ExternalSnapshotReceiptSchema.parse({ ...result, schemaVersion: 1, projectRoot: capability.projectRoot,
                 instanceId: capability.instanceId, buildSha256: capability.build.sha256, environmentDigest: capability.environmentDigest });
             if (receipt.inputSnapshotDigest !== request.snapshot.digest) throw new Error('External snapshot preparation returned a different input digest');
@@ -103,6 +103,7 @@ export class ExternalSnapshotService {
         if (request.expectedInstanceId !== this.capability.instanceId) throw new Error('External snapshot service identity changed');
         const expectation = { uuid: request.uuid, metaSha256: request.metaSha256 };
         return this.track('delete-empty-directory', request.requestId, { dbPath, ...request }, async () => {
+            if (this.assertLoadedEnvironment) await this.assertLoadedEnvironment();
             await action(expectation);
             return Object.freeze(EmptyDirectoryDeleteReceiptSchema.parse({ dbPath, ...expectation }));
         });
@@ -170,6 +171,7 @@ let configuredService: ExternalSnapshotService | undefined;
 
 export function configureExternalSnapshotService(options: {
     projectRoot: string; engineRoot: string; engineVersion: string; engineDigest?: string;
+    engineRuntimeDigest: string; getCurrentEngineRuntime: () => Promise<string>;
     importDefaults?: { schemaVersion: number; sha256: string | null };
     getCurrentImportDefaults?: () => { schemaVersion: number; sha256: string | null } | undefined;
     isMutationBusy?: () => boolean;
@@ -184,13 +186,16 @@ export function configureExternalSnapshotService(options: {
     }
     const environment: ExternalSnapshotEnvironment = { engineRoot, engineVersion: options.engineVersion,
         engineDigest: options.engineDigest ?? engineSourceDigest(engineRoot), assetImportDefaultsSha256: options.importDefaults?.sha256 ?? null,
-        runtimeDigest: loadedBuild.runtimeDigest };
+        engineRuntimeDigest: options.engineRuntimeDigest, runtimeDigest: loadedBuild.runtimeDigest };
     const environmentDigest = externalSnapshotEnvironmentDigest(environment);
-    configuredService = new ExternalSnapshotService({ schemaVersion: 1, instanceId: processInstanceId, projectRoot,
-        build: { commit: loadedBuild.commit, sha256: loadedBuild.runtimeDigest }, environmentDigest, environment }, () => {
+    configuredService = new ExternalSnapshotService({ schemaVersion: 2, instanceId: processInstanceId, projectRoot,
+        build: { commit: loadedBuild.commit, sha256: loadedBuild.runtimeDigest }, environmentDigest, environment }, async () => {
         const currentBuild = readServiceBuildManifest(runtimeRoot);
         if (currentBuild.commit !== loadedBuild.commit || currentBuild.runtimeDigest !== loadedBuild.runtimeDigest) throw new Error('Service runtime changed after this process loaded');
         if (engineSourceDigest(engineRoot) !== environment.engineDigest) throw new Error('Engine source changed after this process loaded');
+        if (await options.getCurrentEngineRuntime() !== environment.engineRuntimeDigest) {
+            throw new Error('引擎产物或工程模块映射已变化，请重启当前工程 MCP');
+        }
         const currentDefaults = options.getCurrentImportDefaults ? options.getCurrentImportDefaults() : options.importDefaults;
         if ((currentDefaults?.sha256 ?? null) !== environment.assetImportDefaultsSha256) {
             throw new Error('Applied asset import defaults changed after this process loaded');

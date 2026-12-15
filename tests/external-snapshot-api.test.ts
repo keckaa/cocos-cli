@@ -21,9 +21,9 @@ describe('external snapshot API write boundary', () => {
     const expected = { instanceId, buildSha256: hash, environmentDigest: hash };
     beforeEach(() => {
         mockPrepare.mockReset(); mockRequireService.mockReset(); mockRemoveAsset.mockReset();
-        mockRequireService.mockReturnValue(new ExternalSnapshotService({ schemaVersion: 1, instanceId,
+        mockRequireService.mockReturnValue(new ExternalSnapshotService({ schemaVersion: 2, instanceId,
             projectRoot: '/fixture/project', build: { commit: 'b'.repeat(40), sha256: hash }, environmentDigest: hash,
-            environment: { engineRoot: '/fixture/engine', engineVersion: '3.8.8', engineDigest: hash, assetImportDefaultsSha256: null, runtimeDigest: hash } }));
+            environment: { engineRoot: '/fixture/engine', engineVersion: '3.8.8', engineDigest: hash, engineRuntimeDigest: hash, assetImportDefaultsSha256: null, runtimeDigest: hash } }));
     });
     it('calls only the strict manager entry and returns an identity-bound receipt', async () => {
         mockPrepare.mockResolvedValue({ inputSnapshotDigest: snapshot.digest, snapshotDigest: snapshot.digest, generation: 1,

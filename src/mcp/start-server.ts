@@ -5,6 +5,7 @@ import { serverService } from '../server/server';
 import assetHandlerManager from '../core/assets/manager/asset-handler';
 import chalk from 'chalk';
 import { configureExternalSnapshotService } from './external-snapshot';
+import { editorFilesDigest, editorRuntimeDigest } from '../core/engine/runtime-identity';
 import { engineSourceDigest } from './environment-identity';
 import assetDBManager from '../core/assets/manager/asset-db';
 
@@ -13,12 +14,18 @@ export async function startServer(folder: string, port?: number) {
     // Freeze source identity before Launcher can load engine modules. Verify
     // again after startup rather than assigning later disk bytes to that code.
     const startingEngineDigest = engineSourceDigest(GlobalPaths.enginePath);
+    const startingFiles = editorFilesDigest(GlobalPaths.enginePath);
     const cocosAPI = await CocosAPI.create();
     await cocosAPI.startup(folder, port);
     const { Engine } = await import('../core/engine');
     const engine = Engine.getInfo();
-    if (engineSourceDigest(engine.typescript.path) !== startingEngineDigest) throw new Error('Engine inputs changed while the MCP service was starting');
+    if (engineSourceDigest(engine.typescript.path) !== startingEngineDigest || editorFilesDigest(engine.typescript.path) !== startingFiles) {
+        throw new Error('Engine inputs or runtime changed while the MCP service was starting');
+    }
+    const { projectEditorRuntime } = await import('../core/engine/engine-check');
     configureExternalSnapshotService({ projectRoot: folder, engineRoot: engine.typescript.path,
+        engineRuntimeDigest: editorRuntimeDigest(startingFiles, Engine.getLoadedImportMap()),
+        getCurrentEngineRuntime: () => projectEditorRuntime(engine.typescript.path, folder),
         engineVersion: engine.version, engineDigest: startingEngineDigest, importDefaults: assetHandlerManager.importDefaults,
         getCurrentImportDefaults: () => assetHandlerManager.importDefaults, isMutationBusy: () => assetDBManager.hasPendingManagedTasks() });
     const middleware = new McpMiddleware(assetHandlerManager.importDefaults);

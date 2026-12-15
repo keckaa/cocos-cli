@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { editorFilesDigest, editorRuntimeDigest } from '../src/core/engine/runtime-identity';
 import { execFileSync } from 'child_process';
 import { canonicalEnvironmentDigest, engineSourceDigest, externalSnapshotEnvironmentDigest } from '../src/mcp/environment-identity';
 
@@ -27,10 +28,37 @@ describe('external snapshot applied environment identity', () => {
     it('rejects linked input escaping the engine root', () => {
         symlinkSync(tmpdir(), join(root, 'outside')); expect(() => engineSourceDigest(root)).toThrow('outside');
     });
+    it('binds the loaded Editor, effective map and selected adapters independently of Preview', () => {
+        const editor = 'bin/.cache/dev/editor';
+        put(editor + '/partial-import-map.json', '{"imports":{"cc":"entry"}}');
+        put(editor + '/external/helper.js', 'helper');
+        put(editor + '/loader.js', 'loader');
+        put(editor + '/bundled/index.js', 'bundle');
+        put('platforms/nodejs/builtin/index.js', 'web');
+        put('platforms/nodejs/engine/index.js', 'adapter');
+        const source = engineSourceDigest(root);
+        const runtime = (spine = '3.8') => editorRuntimeDigest(editorFilesDigest(root), { imports: { spine } });
+        const before = runtime();
+        put('bin/.cache/dev/preview/bundled/index.js', 'preview');
+        put(editor + '/import-map.json', 'unrelated Creator mapping');
+        expect(runtime()).toBe(before);
+        expect(runtime('4.2')).not.toBe(before);
+        put(editor + '/bundled/index.js', 'rebuilt');
+        expect(engineSourceDigest(root)).toBe(source);
+        expect(runtime()).not.toBe(before);
+        put(editor + '/bundled/index.js', 'bundle');
+        put('bin/.editor/web-adapter.js', 'web');
+        const compiled = runtime();
+        expect(compiled).not.toBe(before);
+        put('platforms/nodejs/builtin/index.js', 'unused');
+        expect(runtime()).toBe(compiled);
+        put('bin/.editor/web-adapter.js', 'edited');
+        expect(runtime()).not.toBe(compiled);
+    });
     it('canonically binds the explicit full-engine/default/runtime descriptor', () => {
-        const environment = { engineRoot: '/engine', engineVersion: '3.8.8', engineDigest: 'a'.repeat(64), assetImportDefaultsSha256: null, runtimeDigest: 'b'.repeat(64) };
+        const environment = { engineRoot: '/engine', engineVersion: '3.8.8', engineDigest: 'a'.repeat(64), engineRuntimeDigest: 'd'.repeat(64), assetImportDefaultsSha256: null, runtimeDigest: 'b'.repeat(64) };
         expect(externalSnapshotEnvironmentDigest(environment)).toBe(canonicalEnvironmentDigest({ runtimeDigest: environment.runtimeDigest,
-            assetImportDefaultsSha256: null, engineDigest: environment.engineDigest, engineVersion: '3.8.8', engineRoot: '/engine', schemaVersion: 1 }));
+            assetImportDefaultsSha256: null, engineDigest: environment.engineDigest, engineVersion: '3.8.8', engineRoot: '/engine', engineRuntimeDigest: environment.engineRuntimeDigest, schemaVersion: 2 }));
         expect(externalSnapshotEnvironmentDigest({ ...environment, assetImportDefaultsSha256: 'c'.repeat(64) })).not.toBe(externalSnapshotEnvironmentDigest(environment));
     });
 });

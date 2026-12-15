@@ -415,12 +415,17 @@ class EngineManager implements IEngine {
         const config = resolveEngineConfig(engine.resolveDefaultConfig(root), project);
         const stats = await StatsQuery.create(root);
         const features = editorFeatures(stats, config, engine.moduleConfigCache);
-        const readMaps = () => Promise.all([false, true].map(preview =>
-            engineImportMap(stats, config, engine.moduleConfigCache, preview)));
-        return { readMaps, features };
+        const readMap = (preview = false) => engineImportMap(stats, config, engine.moduleConfigCache, preview);
+        return { readMap, features };
     }
 
     private stats?: Promise<StatsQuery>;
+    private loadedMap?: Awaited<ReturnType<typeof engineImportMap>>;
+
+    getLoadedImportMap() {
+        if (!this.loadedMap) throw new Error('Engine not loaded');
+        return this.loadedMap;
+    }
 
     async getImportMap(config: IEngineModuleConfig = this.getConfig(), preview = false) {
         this.stats ??= StatsQuery.create(this.getInfo().typescript.path);
@@ -450,10 +455,11 @@ class EngineManager implements IEngine {
     async initEngine(info: IInitEngineInfo, onBeforeGameInit?: () => Promise<void>, onAfterGameInit?: () => Promise<void>) {
         const { default: preload } = await import('cc/preload');
         await this.importEditorExtensions();
+        const importMap = await this.getImportMap();
         await preload({
             engineRoot: this._info.typescript.path,
             engineDev: engineDevDir(this._info.typescript.path),
-            importMap: await this.getImportMap(),
+            importMap,
             writablePath: info.writablePath,
             requiredModules: [
                 'cc',
@@ -472,6 +478,7 @@ class EngineManager implements IEngine {
                 'cc/editor/color-utils',
             ]
         });
+        this.loadedMap = importMap;
         await this.initEditorExtensions();
 
         const modules = this.getConfig().includeModules || [];

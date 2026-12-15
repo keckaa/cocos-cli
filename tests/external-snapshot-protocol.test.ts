@@ -4,9 +4,9 @@ import { ExternalSnapshotService, type ExternalSnapshotRequest, type ExternalSna
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const sha = 'a'.repeat(64);
 function fixture() {
-    const capability = { schemaVersion: 1 as const, instanceId: randomUUID(), projectRoot: '/fixture/project',
+    const capability = { schemaVersion: 2 as const, instanceId: randomUUID(), projectRoot: '/fixture/project',
         build: { commit: 'b'.repeat(40), sha256: sha }, environmentDigest: 'c'.repeat(64),
-        environment: { engineRoot: '/fixture/engine', engineVersion: '3.8.8', engineDigest: 'e'.repeat(64), assetImportDefaultsSha256: null, runtimeDigest: sha } };
+        environment: { engineRoot: '/fixture/engine', engineVersion: '3.8.8', engineDigest: 'e'.repeat(64), engineRuntimeDigest: sha, assetImportDefaultsSha256: null, runtimeDigest: sha } };
     const entries = [{ path: 'assets', kind: 'directory' as const }, { path: 'assets/file.json', kind: 'file' as const, sha256: 'd'.repeat(64), size: 2 }];
     const request: ExternalSnapshotRequest = { requestId: randomUUID(), snapshot: { schemaVersion: 1, entries,
         digest: digest({ schemaVersion: 1, entries }) }, expected: { instanceId: capability.instanceId, buildSha256: sha, environmentDigest: capability.environmentDigest } };
@@ -102,6 +102,17 @@ describe('external snapshot write/state protocol', () => {
         const { service, request, result } = fixture();
         await expect(service.prepare(request, async () => ({ ...result, inputSnapshotDigest: sha }))).rejects.toThrow('different input digest');
         expect(service.state({ requestId: request.requestId })).toMatchObject({ status: 'failed' });
+    });
+
+    it('waits for runtime verification before preparation and constrained deletion', async () => {
+        const { capability, request } = fixture();
+        const verify = async () => { throw new Error('runtime changed'); };
+        const service = new ExternalSnapshotService(capability, verify);
+        const action = jest.fn();
+        await expect(service.prepare(request, action)).rejects.toThrow('runtime changed');
+        await expect(service.deleteEmptyDirectory('db://assets/folder', { requestId: randomUUID(),
+            expectedInstanceId: capability.instanceId, uuid: randomUUID(), metaSha256: sha }, action)).rejects.toThrow('runtime changed');
+        expect(action).not.toHaveBeenCalled();
     });
 
     it('checks executable environment before writes and before signing completion', async () => {

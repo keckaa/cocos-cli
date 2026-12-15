@@ -7,6 +7,7 @@ export interface ExternalSnapshotEnvironment {
     engineRoot: string;
     engineVersion: string;
     engineDigest: string;
+    engineRuntimeDigest: string;
     assetImportDefaultsSha256: string | null;
     runtimeDigest: string;
 }
@@ -58,5 +59,5 @@ export function engineSourceDigest(engineRoot: string): string {
 }
 
 export function externalSnapshotEnvironmentDigest(environment: ExternalSnapshotEnvironment): string {
-    return canonicalEnvironmentDigest({ schemaVersion: 1, ...environment });
+    return canonicalEnvironmentDigest({ schemaVersion: 2, ...environment });
 }

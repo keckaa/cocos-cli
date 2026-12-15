@@ -21,3 +21,9 @@ Creator 手动编译后，如果主包字节发生变化，CLI 会按模块名�
 Creator 生成的最终 `import-map.json` 属于其当前工程。CLI 加载时不会覆盖它，也不会因该文件单独改变而重编主包。若切换模块后实际导出的模块单元发生变化，仍需使用匹配的主包。基础映射或目标实现缺失时，应检查引擎版本与编译结果。
 
 编译会更新自定义引擎的 `bin/.cache/dev`。如果仓库跟踪该目录，Git 会显示产物变动。安装 CLI 依赖、构建 CLI 和启动 MCP 均不触发引擎编译。
+
+## MCP 引擎运行版本
+
+`engine-check --project "<工程目录>" --json` 的 `engineRuntimeDigest` 对应 Node 加载的 Editor 文件、选中的 Node 适配器和工程实际使用的 Editor 导入映射。即使加上 `--all`，该字段也只描述 Editor。原有 `mappingDigest` 仍覆盖工程的两套映射。运行摘要相同仅说明运行内容匹配，源码与产物的对应关系由 `state` 单独表示。
+
+MCP 启动前后核对引擎文件，并将交给加载器的映射计入 `cocos.externalSnapshot` v2 的 `environment.engineRuntimeDigest`。外部快照准备前和签发回执前会重新读取磁盘及工程配置。旧进程仍报告加载时的版本。若磁盘已验证可复用但运行摘要不一致，重启该工程的 MCP 即可。服务状态查询、普通启动和本地调试不会触发编译。

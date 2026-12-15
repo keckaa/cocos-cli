@@ -8,6 +8,7 @@ import { ConfigurationManager } from '../configuration/script/manager';
 import { inspectProjectMaps } from './index';
 import { runEngineBuild } from './compile-process';
 import { inspectArtifacts } from './compile-worker';
+import { editorFilesDigest, editorRuntimeDigest } from './runtime-identity';
 
 const { resolveJavascriptEngine } = require('../../../workflow/resolve-engine.js');
 
@@ -30,6 +31,13 @@ function readProject(project: string) {
     return config.engine ?? {};
 }
 
+export async function projectEditorRuntime(root: string, project: string) {
+    const config = readProject(project);
+    if (!config) throw new Error('工程配置需要迁移，无法核实引擎模块映射');
+    const { readMap } = await inspectProjectMaps(root, config);
+    return editorRuntimeDigest(editorFilesDigest(root), await readMap());
+}
+
 /** Both commands leave project settings and Creator's selected engine untouched. */
 async function engineStatus(workspace: string, project: string | undefined, all: boolean, prepare: boolean) {
     const root = realpathSync(resolveEngineRoot(workspace));
@@ -45,12 +53,14 @@ async function engineStatus(workspace: string, project: string | undefined, all:
         const disk = before && { sourceDigest: engineSourceDigest(root), artifactsDigest: before.digest };
         return { ...info, ...disk, state: 'unverified', reason: 'project-migration-required' };
     }
-    const { readMaps, features } = await inspectProjectMaps(root, config);
+    const { readMap, features } = await inspectProjectMaps(root, config);
     const build = await runEngineBuild(root, !all, features, prepare);
     const artifacts = before ?? inspectArtifacts(out, all);
     if (!artifacts.digest) return { ...info, ...artifacts, detail: build.detail ?? build.reason };
-    const mappingDigest = canonicalEnvironmentDigest(await readMaps());
-    return { ...info, sourceDigest: engineSourceDigest(root), artifactsDigest: artifacts.digest, mappingDigest, ...build };
+    const maps = await Promise.all([readMap(), readMap(true)]);
+    const mappingDigest = canonicalEnvironmentDigest(maps);
+    const engineRuntimeDigest = editorRuntimeDigest(editorFilesDigest(root, all ? undefined : artifacts.digest), maps[0]);
+    return { ...info, sourceDigest: engineSourceDigest(root), artifactsDigest: artifacts.digest, mappingDigest, engineRuntimeDigest, ...build };
 }
 
 export function checkEngine(workspace: string, project?: string, all = false) {

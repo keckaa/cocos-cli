@@ -1,6 +1,15 @@
-import { readFileSync } from 'fs';
-import { dirname, resolve } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join, resolve } from 'path';
 import Module from 'module';
+
+// Both inspection and preload must select the same adapter for each entry.
+export function nodeAdapters(root: string) {
+    function adapter(name: string, source: string) {
+        const compiled = join(root, 'bin', '.editor', name);
+        return existsSync(compiled) ? compiled : join(root, 'platforms', 'nodejs', source, 'index.js');
+    }
+    return { web: adapter('web-adapter.js', 'builtin'), engine: adapter('engine-adapter.js', 'engine') };
+}
 
 export interface IEngineLoader {
     import(id: string): Promise<unknown>;
