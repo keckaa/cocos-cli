@@ -5,7 +5,8 @@ import { EngineInfo } from './@types/public';
 import type { IEngineConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
 import { join } from 'path';
-import { cloneDeep, merge } from 'lodash';
+import { cloneDeep } from 'lodash';
+import { deepMerge } from '../configuration/script/utils';
 import { configurationRegistry, IBaseConfiguration } from '../configuration';
 import { assetManager } from '../assets';
 import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
@@ -411,9 +412,9 @@ class EngineManager implements IEngine {
         this._configInstance = configInstance;
         const syncConfig = () => {
             const projectConfig = configInstance.getAll() || {};
-            const mergedConfig = merge(
-                cloneDeep(configInstance.getDefaultConfig() || {}),
-                projectConfig,
+            // A project's module list replaces the defaults, including an explicit empty list.
+            const mergedConfig = cloneDeep(
+                deepMerge(configInstance.getDefaultConfig(), projectConfig),
             ) as IEngineConfig & IEngineProjectConfig;
             const moduleConfig = this.getSelectedModuleProjectConfig(mergedConfig);
 

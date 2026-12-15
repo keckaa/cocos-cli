@@ -218,12 +218,23 @@ describe('engine module config cache', () => {
         warnSpy.mockRestore();
     });
 
-    it('should initialize module config cache through Engine.init', async () => {
+    it.each([
+        { project: {}, expected: ['base', '2d', 'spine-3.8'] },
+        { project: { configs: { defaultConfig: { includeModules: ['spine-4.2'] } } }, expected: ['spine-4.2'] },
+        { project: { includeModules: ['base', '2d'] }, expected: ['base', '2d'] },
+        { project: { includeModules: [] }, expected: [] },
+    ])('initializes module defaults and replaces selected lists for $project', async ({ project, expected }) => {
         const renderConfig = createRenderConfig();
+        const defaults = ['base', '2d', 'spine-3.8'];
         const getEngineRenderConfig = jest.fn(() => renderConfig);
-        const register = jest.fn(async (_namespace: string, options: { defaults: unknown }) => ({
-            getAll: () => ({}),
-            getDefaultConfig: () => options.defaults,
+        const register = jest.fn(async (_namespace: string, options: { defaults: object }) => ({
+            getAll: () => project,
+            getDefaultConfig: () => ({
+                ...options.defaults,
+                includeModules: defaults,
+                globalConfigKey: 'defaultConfig',
+                configs: { defaultConfig: { includeModules: defaults } },
+            }),
             on: jest.fn(),
         }));
 
@@ -249,6 +260,8 @@ describe('engine module config cache', () => {
 
             await Engine.init(engineRoot);
 
+            expect(Engine.getConfig().includeModules).toEqual(expected);
+            expect(Engine.getConfig().includeModules).not.toBe(defaults);
             expect(getEngineRenderConfig).toHaveBeenCalledTimes(1);
             expect(getEngineRenderConfig).toHaveBeenCalledWith(engineRoot);
             expect(register).toHaveBeenCalledWith('engine', expect.objectContaining({
