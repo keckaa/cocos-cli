@@ -47,7 +47,7 @@ describe('resolveEngineRoot', () => {
     });
 
     test('只读检查不创建产物、不迁移旧配置、不静默使用错误的工程版本', async () => {
-        const { checkEngine } = await import('../src/core/engine/engine-check');
+        const { checkEngine, prepareEngine } = await import('../src/core/engine/engine-check');
         await expect(checkEngine(workspace)).rejects.toThrow(EngineRootError);
         const engine = join(workspace, '测试 引擎');
         writeEngine(engine, '3.8.8');
@@ -65,8 +65,12 @@ describe('resolveEngineRoot', () => {
         const pkg = join(workspace, 'package.json');
         writeFileSync(pkg, '{"creator":{"version":"3.8.7"}}');
         await expect(checkEngine(workspace, workspace)).rejects.toThrow(/3.8.7/);
+        await expect(prepareEngine(workspace, workspace)).rejects.toThrow(/3.8.7/);
         writeFileSync(pkg, '{"creator":{"version":"3.8.8"}}');
         await expect(checkEngine(workspace, workspace)).resolves.toMatchObject({
+            state: 'unverified', reason: 'project-migration-required',
+        });
+        await expect(prepareEngine(workspace, workspace)).resolves.toMatchObject({
             state: 'unverified', reason: 'project-migration-required',
         });
         expect(existsSync(join(workspace, 'settings'))).toBe(false);

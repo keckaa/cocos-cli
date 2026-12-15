@@ -52,6 +52,8 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    A completed check exits 0. Read `state` and `reason`. Only `reusable` confirms a match with a successful build. `unverified` indicates insufficient evidence, including manual builds or pending project migration. `missing` and `invalid` report artifact problems. `incremental` and `rebuild` indicate input changes. Errors preventing inspection exit nonzero.
 
+   Run `cocos engine-prepare --project "<project path>" --json` to prepare the custom engine on demand. The same optional project and `--all` apply. Only verified results exit 0. The `action` field reports `reuse`, `incremental` or `rebuild`. Unverified local builds are preserved and return a nonzero exit code. To establish a new record, save your debugging changes, stop any concurrent Creator compilation and explicitly run `npm run compiler:engine`.
+
 3. **Update**
 
    ```bash

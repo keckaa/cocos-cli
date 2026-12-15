@@ -19,15 +19,15 @@ function creator(root: string) {
 }
 
 /** Use the same QuickCompiler and ccbuild as Creator for both decisions. */
-function runWorker(executable: string, root: string, mode: '--check-editor' | '--check' | '--force' | '--compile', features?: string[]) {
-    const check = mode === '--check-editor' || mode === '--check';
+function runWorker(executable: string, root: string, mode: '--check-editor' | '--check' | '--prepare-editor' | '--prepare' | '--force' | '--compile', features?: string[]) {
+    const check = mode.startsWith('--check');
     const settings = createDefaultEngineModuleSettings(root);
     const args = [join(__dirname, 'compile-worker.js'), root, engineDevDir(root), REQUIRED_ENGINE_VERSION, JSON.stringify(settings), mode];
     if (features) args.push(JSON.stringify(features));
     return new Promise<string>((resolve, reject) => {
         const child = spawn(executable, ['--max-old-space-size=8192', ...args], {
             env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-            stdio: check ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+            stdio: check || mode.startsWith('--prepare') ? ['ignore', 'pipe', 'inherit'] : 'inherit',
             windowsHide: true,
         });
         let result = '';
@@ -40,7 +40,7 @@ function runWorker(executable: string, root: string, mode: '--check-editor' | '-
     });
 }
 
-export async function checkEngineBuild(root: string, editorOnly: boolean, features: string[]) {
+export async function runEngineBuild(root: string, editorOnly: boolean, features: string[], prepare: boolean) {
     let install;
     try {
         install = creator(root);
@@ -49,8 +49,9 @@ export async function checkEngineBuild(root: string, editorOnly: boolean, featur
     }
     const { executable, builtin } = install;
     if (builtin) return { state: 'unverified', reason: 'builtin' };
-    if (!existsSync(stampPath(root))) return { state: 'unverified', reason: 'no-build-record' };
-    return JSON.parse(await runWorker(executable, root, editorOnly ? '--check-editor' : '--check', features));
+    if (!prepare && !existsSync(stampPath(root))) return { state: 'unverified', reason: 'no-build-record' };
+    const mode = prepare ? (editorOnly ? '--prepare-editor' : '--prepare') : (editorOnly ? '--check-editor' : '--check');
+    return JSON.parse(await runWorker(executable, root, mode, features));
 }
 
 export async function startCompileEngineProcess(force = false): Promise<void> {

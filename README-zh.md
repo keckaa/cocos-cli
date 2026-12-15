@@ -52,6 +52,8 @@
 
    检查完成返回 0，调用方应读取 `state` 和 `reason`。只有 `reusable` 表示已验证可复用。`unverified` 表示证据不足（包括手动编译、旧工程待迁移或缺少 Creator），`missing` 和 `invalid` 表示所需文件缺失或异常，`incremental` 和 `rebuild` 表示检测到输入变化。配置错误等无法完成检查的情况返回非零。查询不会启动 MCP、拉取仓库、写入编译记录或执行编译。结果只描述磁盘状态，不能证明已启动进程加载了相同版本。
 
+   运行 `cocos engine-prepare --project "<工程目录>" --json` 按需准备自定义引擎，同样支持省略工程和添加 `--all`。仅在验证通过时返回 0，`action` 为 `reuse`、`incremental` 或 `rebuild`。已有本地编译产物无法核实时会保留现场并返回非零。需要重新建立记录时，先保存调试改动、停止 Creator 编译，再显式运行 `npm run compiler:engine`。详见[编译与加载](src/core/engine/readme.md)。
+
 3. **更新**
 
    ```bash

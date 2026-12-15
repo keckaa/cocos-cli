@@ -1,7 +1,7 @@
 // Runs inside Creator's Electron in Node mode, from either the source checkout or dist.
 const fs = require('node:fs');
 const { homedir } = require('node:os');
-const { join, dirname, sep } = require('node:path');
+const { join, dirname, relative, sep } = require('node:path');
 const { createRequire } = require('node:module');
 const { createHash } = require('node:crypto');
 const lockfile = require('proper-lockfile');
@@ -73,6 +73,7 @@ function snapshot(root, out, record, previous, stats, editorOnly = false) {
     const upgrade = !editorOnly && previous && !previous.projectMaps;
     const dirs = editorOnly ? ['editor'] : ['editor', 'preview'];
     let editorFiles;
+    let missingBundle = false;
     let changed = false;
     let needsRebuild = false;
     function watch(file, time) {
@@ -102,12 +103,19 @@ function snapshot(root, out, record, previous, stats, editorOnly = false) {
             maps[partial] = readJson(partial);
             const bundle = join(out, dir, 'bundled/index.js');
             legacyFiles.push(bundle);
-            const bytes = fs.readFileSync(bundle);
-            const raw = sha256(bytes);
             const old = previous?.bundles?.[dir];
-            const modules = old?.raw === raw ? old.modules : bundleHash(bytes);
-            if (!modules) return null;
-            bundles[dir] = { raw, modules };
+            if (old?.modules && !fs.statSync(bundle, { throwIfNoEntry: false })?.size) {
+                // Use the recorded module hash only to verify the surviving files.
+                // A missing bundle can never be reused.
+                missingBundle = true;
+                bundles[dir] = old;
+            } else {
+                const bytes = fs.readFileSync(bundle);
+                const raw = sha256(bytes);
+                const modules = old?.raw === raw ? old.modules : bundleHash(bytes);
+                if (!modules) return null;
+                bundles[dir] = { raw, modules };
+            }
             const external = join(out, dir, 'external');
             for (const file of Object.values(target.externalDependencyImportMap)) {
                 if (!fs.existsSync(join(external, decodeURIComponent(file)))) return null;
@@ -156,7 +164,7 @@ function snapshot(root, out, record, previous, stats, editorOnly = false) {
             }
         }
         const editorUnits = options.targets?.[0]?.includeIndex?.features;
-        return { inputs, bundles, outputs, editor, editorUnits, legacy, changed, needsRebuild, projectMaps: true };
+        return { inputs, bundles, outputs, editor, editorUnits, legacy, changed, needsRebuild, missingBundle, projectMaps: true };
     } catch (error) {
         if (error instanceof SyntaxError || error instanceof URIError || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         throw error;
@@ -215,7 +223,6 @@ function inspectBuild(root, out, config, previous, stats, editorOnly = false) {
     const useEditor = editorOnly && !!previous.editor;
     const current = snapshot(root, out, record, previous, stats, useEditor);
     if (!current) return { state: 'unverified', reason: 'incomplete-evidence' };
-    if (previous.config !== config) return { state: 'rebuild', reason: 'configuration-changed', current };
     if (Object.keys(current.inputs).some(name => typeof previous.inputs[name] !== 'string')) {
         return { state: 'unverified', reason: 'incomplete-evidence', current };
     }
@@ -223,10 +230,19 @@ function inspectBuild(root, out, config, previous, stats, editorOnly = false) {
     if (expected !== (previous.projectMaps ? current.outputs : current.legacy)) {
         return { state: 'unverified', reason: 'outputs-changed', current };
     }
+    if (current.missingBundle) return { state: 'rebuild', reason: 'missing-bundle', current };
+    if (previous.config !== config) return { state: 'rebuild', reason: 'configuration-changed', current };
     if (current.changed) {
         return { state: current.needsRebuild ? 'rebuild' : 'incremental', reason: 'inputs-changed', current };
     }
     return { state: 'reusable', reason: 'matched', current };
+}
+
+async function configuration(root, settings, glob) {
+    const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
+    const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
+    const config = digest(configFiles, [settings, entries.sort()]);
+    return { config, entries };
 }
 
 async function inspect(root, out, version, settings, force, editorOnly) {
@@ -238,28 +254,77 @@ async function inspect(root, out, version, settings, force, editorOnly) {
     const requireQuick = createRequire(quick);
     const glob = requireQuick('globby');
     const { StatsQuery } = requireQuick('@cocos/ccbuild');
-    const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
-    const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
-    const config = digest(configFiles, [settings, entries.sort()]);
+    const { config, entries } = await configuration(root, settings, glob);
     const stats = await StatsQuery.create(root);
     const previous = force ? null : readCache(stampPath(root));
-    return { config, stats, previous, ...inspectBuild(root, out, config, previous, stats, editorOnly) };
+    return { root, config, entries, glob, stats, previous, ...inspectBuild(root, out, config, previous, stats, editorOnly) };
 }
 
-async function compile(root, out, version, settings, force) {
+// Creator writes both targets in a single invocation. Only an explicit manual
+// compilation may replace an existing build of unknown origin.
+function preparation(build, out, editorOnly, features) {
+    // A valid Editor record alone cannot authorize overwriting a manually
+    // rebuilt Preview. Verify both targets before asking Creator to write.
+    if (editorOnly && build.previous?.editor && ['incremental', 'rebuild'].includes(build.state)) {
+        const full = inspectBuild(build.root, out, build.config, build.previous, build.stats);
+        build = { ...build, current: undefined, ...full };
+    }
+    const project = checkProjectUnits(build, features);
+    if (project.state === 'reusable') return { ...project, action: 'reuse' };
+    if (project.state === 'unverified') {
+        if (fs.existsSync(out) && fs.readdirSync(out).length) return project;
+        return { action: 'rebuild' };
+    }
+    return { action: project.state, inputs: build.current.inputs };
+}
+
+async function withCompileLock(root, out, run) {
     for (const dir of [join(root, 'bin'), join(root, 'bin/.cache'), out]) {
         if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`不能清理链接目录 ${dir}`);
     }
     fs.mkdirSync(join(root, 'bin/.cache'), { recursive: true });
-    const release = await lockfile.lock(root, { lockfilePath: join(root, 'bin/.cache/cli-compile.lock'), stale: 120000 });
+    const options = { lockfilePath: join(root, 'bin/.cache/cli-compile.lock'), stale: 120000 };
+    let release;
+    let waiting = false;
+    // proper-lockfile's retries also retry permission and filesystem errors.
+    while (!release) {
+        try {
+            release = await lockfile.lock(root, options);
+        } catch (error) {
+            if (error.code !== 'ELOCKED') throw error;
+            if (!waiting) console.error('正在等待同一引擎的编译完成，随后将重新检查产物。');
+            waiting = true;
+            await require('node:timers/promises').setTimeout(500);
+        }
+    }
     try {
-        const { config, stats, previous, current, state } = await inspect(root, out, version, settings, force, false);
+        return await run();
+    } finally {
+        await release();
+    }
+}
+
+function verifyInputs(before, after, result) {
+    if (before.config !== after.config) throw new Error('编译期间引擎配置或入口发生变化');
+    for (const [file, hash] of Object.entries(result.inputs)) {
+        if (before.inputs[file] && before.inputs[file] !== hash) throw new Error(`编译期间引擎输入已更改 ${file}`);
+    }
+}
+
+async function compile(root, out, version, settings, mode, features) {
+    const prepare = mode === '--prepare' || mode === '--prepare-editor';
+    const editorOnly = mode === '--prepare-editor';
+    return withCompileLock(root, out, async () => {
+        const build = await inspect(root, out, version, settings, mode === '--force', editorOnly);
+        const decision = prepare ? preparation(build, out, editorOnly, features) : { action: build.state };
+        const { config, stats, previous, current } = build;
+        if (prepare && (!decision.action || decision.action === 'reuse')) return decision;
         const stamp = stampPath(root);
         fs.mkdirSync(dirname(stamp), { recursive: true });
         function save({ inputs, bundles, outputs, editor }) {
             fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs, editor, projectMaps: true }));
         }
-        if (state === 'reusable') {
+        if (decision.action === 'reusable') {
             if (!previous.editor || !previous.projectMaps || Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
                 save(current);
             }
@@ -269,23 +334,36 @@ async function compile(root, out, version, settings, force) {
         const app = join(process.resourcesPath, 'app.asar');
         const compiler = require(join(app, 'builtin/engine/static/engine-compiler/dist/index.js'));
         global.Editor = { Project: {}, Profile: { getProject: () => settings } };
+        // Capture the current entry set and known out-of-glob dependencies before
+        // Creator reads them. New dependencies are checked against its file times.
+        const inputs = Object.assign(Object.create(null), decision.inputs ?? current?.inputs);
+        for (const file of build.entries) {
+            const path = join(root, file);
+            inputs[relative(root, path).split(sep).join('/')] ??= fileHash(path);
+        }
         fs.rmSync(stamp, { force: true });
         // QuickCompiler tracks mtimes. Only reuse its transform cache for edits it can see.
         // Missing VERSION tells Creator itself to invalidate the cache before rebuilding.
-        if (state !== 'incremental') fs.rmSync(join(out, 'VERSION'), { force: true });
+        if (decision.action !== 'incremental') fs.rmSync(join(out, 'VERSION'), { force: true });
         await compiler.compileEngine(root, true, { isNativeScene: false });
         const result = snapshot(root, out, readJson(join(out, '.incremental.json')), null, stats);
         if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
+        verifyInputs({ config, inputs }, await configuration(root, settings, build.glob), result);
+        const artifacts = inspectArtifacts(out, true);
+        if (!artifacts.digest) throw new Error(`Creator 编译产物异常 ${artifacts.file ?? artifacts.reason}`);
+        const verified = inspectBuild(root, out, config, { ...result, config }, stats);
+        if (verified.state !== 'reusable') throw new Error('编译期间引擎输入或产物发生变化');
+        const project = prepare && checkProjectUnits({ ...verified, config, stats }, features);
+        if (project && project.state !== 'reusable') return { ...project, action: decision.action };
         save(result);
-    } finally {
-        await release();
-    }
+        if (prepare) return { ...project, action: decision.action };
+    });
 }
 
 function checkProjectUnits(build, features) {
     const { state, reason, config, current, stats } = build;
     const inputsDigest = current && sha256(stringify([config, current.inputs]));
-    if (state === 'reusable') {
+    if (state !== 'unverified') {
         if (!current.editorUnits || !features.every(id => stats.hasFeature(id))) {
             return { state: 'unverified', reason: 'unknown-entry-units', inputsDigest };
         }
@@ -296,17 +374,22 @@ function checkProjectUnits(build, features) {
     return { state, reason, inputsDigest };
 }
 
-module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits };
+module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, withCompileLock, verifyInputs };
 
 if (require.main === module) {
     const [root, out, version, settings, flag, features] = process.argv.slice(2);
     const check = flag === '--check-editor' || flag === '--check';
-    if (!check && flag !== '--compile' && flag !== '--force') throw new Error('未知引擎操作');
+    const prepare = flag === '--prepare-editor' || flag === '--prepare';
+    if (!check && !prepare && flag !== '--compile' && flag !== '--force') throw new Error('未知引擎操作');
+    // Keep Creator progress off the machine-readable output stream.
+    if (prepare) global.console = new (require('node:console').Console)(process.stderr);
     const task = check
         ? inspect(root, out, version, JSON.parse(settings), false, flag === '--check-editor')
-            .then(build => process.stdout.write(JSON.stringify(checkProjectUnits(build, JSON.parse(features)))))
-        : compile(root, out, version, JSON.parse(settings), flag === '--force');
-    task.catch((error) => {
+            .then(build => checkProjectUnits(build, JSON.parse(features)))
+        : compile(root, out, version, JSON.parse(settings), flag, prepare && JSON.parse(features));
+    task.then(result => {
+        if (check || prepare) process.stdout.write(JSON.stringify(result));
+    }).catch((error) => {
         console.error(error);
         process.exitCode = 1;
     });

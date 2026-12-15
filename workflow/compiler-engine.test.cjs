@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits } = require('../src/core/engine/compile-worker');
+const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits, preparation, withCompileLock, verifyInputs } = require('../src/core/engine/compile-worker');
 
 const first = 'System.register("a", [], function () { return {}; });';
 const second = 'System.register("b", ["a"], function () { return {}; });';
@@ -91,7 +91,7 @@ test('changed code, missing modules and invalid registrations cannot reuse the p
         fs.writeFileSync(file, code);
         assert.notEqual(inspect().outputs, initial.outputs);
     }
-    for (const code of ['', 'System.register(', first + first, first + 'throw new Error();', first + 'System.register("c", [fn()], function () {});']) {
+    for (const code of ['System.register(', first + first, first + 'throw new Error();', first + 'System.register("c", [fn()], function () {});']) {
         fs.writeFileSync(file, code);
         assert.equal(inspect(), null);
     }
@@ -168,8 +168,8 @@ test('Editor proof is independent of Preview and preserves old combined proofs',
     assert.equal(inspectArtifacts(out, true).state, 'missing');
     assert.equal(inspectArtifacts(out, false).digest, original);
     assert.equal(editor().state, 'reusable');
-    assert.equal(inspectBuild(root, out, 'config', previous).state, 'unverified');
-    assert.equal(inspectBuild(root, out, 'config', { ...previous, editor: undefined }, null, true).state, 'unverified');
+    assert.equal(inspectBuild(root, out, 'config', previous).reason, 'missing-bundle');
+    assert.equal(inspectBuild(root, out, 'config', { ...previous, editor: undefined }, null, true).state, 'rebuild');
     fs.writeFileSync(join(out, 'editor/loader.js'), 'new loader');
     assert.equal(editor().state, 'unverified');
     assert.notEqual(inspectArtifacts(out, false).digest, original);
@@ -189,4 +189,72 @@ test('runtime diagnosis checks external helpers and partial maps independently o
     assert.equal(check().state, 'invalid');
     fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{}');
     assert.equal(check().state, 'invalid');
+});
+
+function sharedEngine(t) {
+    const { root, out, record, source } = fixture(t);
+    record.options.targets = [{ includeIndex: { features: ['spine-3.8'] } }, {}];
+    fs.writeFileSync(join(out, '.incremental.json'), JSON.stringify(record));
+    const stats = { hasFeature: () => true, getUnitsOfFeatures: ids => ids.map(id => id.split('-')[0]) };
+    const config = 'config';
+    const previous = { ...snapshot(root, out, record, null, stats), config };
+    function decide(editorOnly = true, stamp = previous, features = ['spine-4.2']) {
+        const build = inspectBuild(root, out, config, stamp, stats, editorOnly);
+        return preparation({ ...build, root, config, previous: stamp, stats }, out, editorOnly, features);
+    }
+    return { root, out, source, decide, previous };
+}
+
+test('prepare preserves manual builds and checks both targets before writing', t => {
+    const { out, source, decide } = sharedEngine(t);
+    assert.equal(decide(true, null).reason, 'no-build-record');
+    fs.writeFileSync(join(out, 'preview/bundled/index.js'), first);
+    assert.equal(decide().action, 'reuse');
+    fs.writeFileSync(source, 'edited');
+    assert.equal(decide().reason, 'outputs-changed');
+    assert.equal(decide().action, undefined);
+    fs.rmSync(out, { recursive: true });
+    assert.equal(decide(true, null).action, 'rebuild');
+});
+
+test('prepare repairs missing or empty bundles only with matching surviving files', t => {
+    const { out, decide } = sharedEngine(t);
+    fs.unlinkSync(join(out, 'preview/bundled/index.js'));
+    assert.equal(decide().action, 'reuse');
+    assert.equal(decide(false).action, 'rebuild');
+    fs.writeFileSync(join(out, 'editor/bundled/index.js'), '');
+    assert.equal(decide().action, 'rebuild');
+    fs.writeFileSync(join(out, 'editor/loader.js'), 'custom loader');
+    assert.equal(decide().reason, 'outputs-changed');
+    assert.equal(decide().action, undefined);
+});
+
+test('prepare distinguishes incremental edits, hidden edits and incompatible project entries', t => {
+    const { source, decide } = sharedEngine(t);
+    fs.writeFileSync(source, 'edited');
+    assert.equal(decide().action, 'incremental');
+    assert.equal(decide(true, undefined, ['audio']).reason, 'project-entry-mismatch');
+    fs.utimesSync(source, 1700000000, 1700000000);
+    assert.equal(decide().action, 'rebuild');
+});
+
+test('concurrent preparations recheck the shared engine after the first writer exits', async t => {
+    const { root, out, decide, previous } = sharedEngine(t);
+    let stamp = { ...previous, config: 'older' };
+    const prepare = () => withCompileLock(root, out, async () => {
+        const result = decide(true, stamp);
+        if (result.action === 'rebuild') {
+            await require('node:timers/promises').setTimeout(50);
+            stamp = previous;
+        }
+        return result.action;
+    });
+    assert.deepEqual((await Promise.all([prepare(), prepare()])).sort(), ['rebuild', 'reuse']);
+});
+
+test('changed source contents or configuration during compilation cannot establish a record', () => {
+    const before = { config: 'a', inputs: { 'main.ts': 'original' } };
+    assert.throws(() => verifyInputs(before, { config: 'b' }, before), /配置/);
+    assert.throws(() => verifyInputs(before, before, { inputs: { 'main.ts': 'edit' } }), /main.ts/);
+    verifyInputs(before, before, before);
 });

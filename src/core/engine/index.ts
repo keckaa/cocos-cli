@@ -415,9 +415,9 @@ class EngineManager implements IEngine {
         const config = resolveEngineConfig(engine.resolveDefaultConfig(root), project);
         const stats = await StatsQuery.create(root);
         const features = editorFeatures(stats, config, engine.moduleConfigCache);
-        const maps = await Promise.all([false, true].map(preview =>
+        const readMaps = () => Promise.all([false, true].map(preview =>
             engineImportMap(stats, config, engine.moduleConfigCache, preview)));
-        return { maps, features };
+        return { readMaps, features };
     }
 
     private stats?: Promise<StatsQuery>;

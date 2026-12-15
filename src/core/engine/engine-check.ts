@@ -6,7 +6,7 @@ import { engineDevDir, REQUIRED_ENGINE_VERSION, resolveEngineRoot } from '../../
 import { canonicalEnvironmentDigest, engineSourceDigest } from '../../mcp/environment-identity';
 import { ConfigurationManager } from '../configuration/script/manager';
 import { inspectProjectMaps } from './index';
-import { checkEngineBuild } from './compile-process';
+import { runEngineBuild } from './compile-process';
 import { inspectArtifacts } from './compile-worker';
 
 const { resolveJavascriptEngine } = require('../../../workflow/resolve-engine.js');
@@ -30,19 +30,33 @@ function readProject(project: string) {
     return config.engine ?? {};
 }
 
-/** Inspect on demand, never initialize the project or execute a bundle. */
-export async function checkEngine(workspace: string, project?: string, all = false) {
+/** Both commands leave project settings and Creator's selected engine untouched. */
+async function engineStatus(workspace: string, project: string | undefined, all: boolean, prepare: boolean) {
     const root = realpathSync(resolveEngineRoot(workspace));
-    const selection = creatorSelection(root);
     const projectRoot = project && realpathSync(project);
     const config = projectRoot ? readProject(projectRoot) : {};
-    const info = { root, version: REQUIRED_ENGINE_VERSION, creator: selection, projectRoot, target: all ? 'all' : 'editor' };
-    const artifacts = inspectArtifacts(engineDevDir(root), all);
-    if (!artifacts.digest) return { ...info, ...artifacts };
-    const disk = { ...info, sourceDigest: engineSourceDigest(root), artifactsDigest: artifacts.digest };
-    if (!config) return { ...disk, state: 'unverified', reason: 'project-migration-required' };
-    const { maps, features } = await inspectProjectMaps(root, config);
-    const mappingDigest = canonicalEnvironmentDigest(maps);
-    const build = await checkEngineBuild(root, !all, features);
-    return { ...disk, mappingDigest, ...build };
+    const info = { root, version: REQUIRED_ENGINE_VERSION, creator: creatorSelection(root), projectRoot, target: all ? 'all' : 'editor' };
+    const out = engineDevDir(root);
+    // During a concurrent build the files may be temporarily absent. Only the
+    // worker holding the engine lock can decide whether preparation is needed.
+    const before = prepare ? undefined : inspectArtifacts(out, all);
+    if (before && !before.digest) return { ...info, ...before };
+    if (!config) {
+        const disk = before && { sourceDigest: engineSourceDigest(root), artifactsDigest: before.digest };
+        return { ...info, ...disk, state: 'unverified', reason: 'project-migration-required' };
+    }
+    const { readMaps, features } = await inspectProjectMaps(root, config);
+    const build = await runEngineBuild(root, !all, features, prepare);
+    const artifacts = before ?? inspectArtifacts(out, all);
+    if (!artifacts.digest) return { ...info, ...artifacts, detail: build.detail ?? build.reason };
+    const mappingDigest = canonicalEnvironmentDigest(await readMaps());
+    return { ...info, sourceDigest: engineSourceDigest(root), artifactsDigest: artifacts.digest, mappingDigest, ...build };
+}
+
+export function checkEngine(workspace: string, project?: string, all = false) {
+    return engineStatus(workspace, project, all, false);
+}
+
+export function prepareEngine(workspace: string, project?: string, all = false) {
+    return engineStatus(workspace, project, all, true);
 }

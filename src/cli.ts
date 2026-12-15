@@ -22,25 +22,32 @@ program
 // 全局错误处理
 program.exitOverride();
 
-program.command('engine-check')
-    .description('Inspect the configured engine without modifying the project or engine')
-    .option('-j, --project <path>', 'Resolve project module settings')
-    .option('--all', 'Check Preview as well as Editor')
-    .option('--json', 'Output JSON')
-    .action(async ({ project, all, json }) => {
-        try {
-            const { checkEngine } = await import('./core/engine/engine-check');
-            const result = await checkEngine(GlobalPaths.workspace, project, all);
-            console.log(JSON.stringify(result, null, json ? undefined : 2));
-        } catch (error) {
-            const message = (error as Error).message;
-            if (json) console.log(JSON.stringify({ state: 'error', reason: message }));
-            else console.error(message);
-            process.exitCode = 1;
-        }
-    });
+const engineCommands = ['engine-check', 'engine-prepare'];
+for (const name of engineCommands) {
+    const prepare = name === 'engine-prepare';
+    program.command(name)
+        .description(prepare ? 'Prepare a shared engine on demand, preserving unverified local builds' :
+            'Inspect the configured engine without modifying the project or engine')
+        .option('-j, --project <path>', 'Resolve project module settings')
+        .option('--all', 'Check Preview as well as Editor')
+        .option('--json', 'Output JSON')
+        .action(async ({ project, all, json }) => {
+            try {
+                const { checkEngine, prepareEngine } = await import('./core/engine/engine-check');
+                const run = prepare ? prepareEngine : checkEngine;
+                const result = await run(GlobalPaths.workspace, project, all);
+                if (prepare && result.state !== 'reusable') process.exitCode = 1;
+                console.log(JSON.stringify(result, null, json ? undefined : 2));
+            } catch (error) {
+                const message = (error as Error).message;
+                if (json) console.log(JSON.stringify({ state: 'error', reason: message }));
+                else console.error(message);
+                process.exitCode = 1;
+            }
+        });
+}
 program.hook('preAction', (_, command) => {
-    if (command.name() !== 'engine-check') initSentry();
+    if (!engineCommands.includes(command.name())) initSentry();
 });
 
 // 注册命令
