@@ -57,13 +57,14 @@ function bundleHash(bytes) {
 }
 
 // Reuse QuickCompiler's dependency graph, including sources outside cc.config.json's globs.
-function snapshot(root, out, record, previous) {
+function snapshot(root, out, record, previous, stats) {
     if (record?.options?.rootDir !== root || record.options.outDir !== out || record.targets?.length !== 2) return null;
     const inputs = Object.create(null);
     const bundles = {};
     const maps = {};
     const runtime = [join(out, 'VERSION'), join(out, 'editor/loader.js')];
     const legacyFiles = [join(out, '.incremental.json')];
+    const upgrade = previous && !previous.projectMaps;
     let changed = false;
     let needsRebuild = false;
     function watch(file, time) {
@@ -87,11 +88,10 @@ function snapshot(root, out, record, previous) {
                 if (!file.startsWith('\0')) watch(file, info.fileTime);
             }
             for (const [file, time] of Object.entries(target.externalDependencyWatchFiles)) watch(file, time);
-            for (const file of ['import-map.json', 'partial-import-map.json']) {
-                const path = join(out, dir, file);
-                legacyFiles.push(path);
-                maps[path] = readJson(path);
-            }
+            // Only the partial map belongs to the bundle. Creator's final map belongs to its project.
+            const partial = join(out, dir, 'partial-import-map.json');
+            legacyFiles.push(partial, join(out, dir, 'import-map.json'));
+            maps[partial] = readJson(partial);
             const bundle = join(out, dir, 'bundled/index.js');
             legacyFiles.push(bundle);
             const bytes = fs.readFileSync(bundle);
@@ -114,11 +114,35 @@ function snapshot(root, out, record, previous) {
             files: Object.fromEntries(Object.entries(target.files).map(([name, info]) => [name, info.dependencies ?? null])),
             externalDependencyWatchFiles: Object.keys(target.externalDependencyWatchFiles).sort(),
         }));
-        const metadata = stringify([record.version, record.options, targets, maps,
-            bundles.editor.modules, bundles.preview.modules]);
-        // A pre-upgrade stamp proves a match only if all original bytes still match.
-        const legacy = previous && !previous.bundles ? digest([...runtime, ...legacyFiles], record.version) : undefined;
-        return { inputs, bundles, outputs: digest(runtime, metadata), legacy, changed, needsRebuild };
+        function outputHash(options, importMaps) {
+            return digest(runtime, stringify([record.version, options, targets, importMaps,
+                bundles.editor.modules, bundles.preview.modules]));
+        }
+        // QuickCompiler builds the virtual cc entry from feature units. Both Spine
+        // versions normally export the same unit, but custom configurations may differ.
+        const options = structuredClone(record.options);
+        if (options.targets && !Array.isArray(options.targets)) return null;
+        for (const target of options.targets ?? []) {
+            const index = target?.includeIndex;
+            if (index && stats) {
+                if (!Array.isArray(index.features) || !index.features.every(id => stats.hasFeature(id))) return null;
+                index.features = stats.getUnitsOfFeatures(index.features);
+            }
+        }
+        const outputs = outputHash(options, maps);
+        let legacy;
+        if (upgrade) {
+            if (previous.bundles) {
+                for (const dir of ['editor', 'preview']) {
+                    const file = join(out, dir, 'import-map.json');
+                    maps[file] = readJson(file);
+                }
+                legacy = outputHash(record.options, maps);
+            } else {
+                legacy = digest([...runtime, ...legacyFiles], record.version);
+            }
+        }
+        return { inputs, bundles, outputs, legacy, changed, needsRebuild, projectMaps: true };
     } catch (error) {
         if (error instanceof SyntaxError || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         throw error;
@@ -134,7 +158,9 @@ async function compile(root, out, version, settings, force) {
     // Creator reads the selected Spine version and generates both import maps through this profile.
     global.Editor = { Project: {}, Profile: { getProject: () => settings } };
     const quick = createRequire(join(app, 'package.json')).resolve('@editor/quick-compiler');
-    const glob = createRequire(quick)('globby');
+    const requireQuick = createRequire(quick);
+    const glob = requireQuick('globby');
+    const { StatsQuery } = requireQuick('@cocos/ccbuild');
     for (const dir of [join(root, 'bin'), join(root, 'bin/.cache'), out]) {
         if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`不能清理链接目录 ${dir}`);
     }
@@ -148,15 +174,16 @@ async function compile(root, out, version, settings, force) {
         const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
         const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
         const config = digest(configFiles, [settings, entries.sort()]);
+        const stats = await StatsQuery.create(root);
         const previous = force ? null : readCache(stamp);
-        const current = typeof previous?.inputs === 'object' && previous.inputs && snapshot(root, out, readCache(incremental), previous);
+        const current = typeof previous?.inputs === 'object' && previous.inputs && snapshot(root, out, readCache(incremental), previous, stats);
         const intact = current && previous.config === config &&
-            previous.outputs === (previous.bundles ? current.outputs : current.legacy);
+            previous.outputs === (previous.projectMaps ? current.outputs : current.legacy);
         function save({ inputs, bundles, outputs }) {
-            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs }));
+            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs, projectMaps: true }));
         }
         if (intact && !current.changed) {
-            if (Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
+            if (!previous.projectMaps || Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
                 save(current);
             }
             console.log(`${version} 引擎输入和产物未变化，跳过编译。`);
@@ -167,7 +194,7 @@ async function compile(root, out, version, settings, force) {
         // Missing VERSION tells Creator itself to invalidate the cache before rebuilding.
         if (!intact || current.needsRebuild) fs.rmSync(join(out, 'VERSION'), { force: true });
         await compiler.compileEngine(root, true, { isNativeScene: false });
-        const result = snapshot(root, out, readJson(incremental));
+        const result = snapshot(root, out, readJson(incremental), null, stats);
         if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
         save(result);
     } finally {

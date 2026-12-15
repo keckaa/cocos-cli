@@ -36,7 +36,7 @@ function fixture(t) {
     fs.writeFileSync(join(out, 'VERSION'), '3');
     fs.writeFileSync(join(out, 'editor/loader.js'), 'loader');
     const initial = snapshot(root, out, record);
-    return { out, record, source, external, initial, inspect: () => snapshot(root, out, record, initial) };
+    return { root, out, record, source, external, initial, inspect: () => snapshot(root, out, record, initial) };
 }
 
 test('unchanged content survives a timestamp change, normal edits can use QuickCompiler', t => {
@@ -76,7 +76,7 @@ test('Creator reordering registrations and rewriting timestamps and JSON preserv
     record.targets[0].files['main.ts'].fileTime++;
     record.targets[0].externalDependencyWatchFiles['external.js']++;
     fs.writeFileSync(join(out, '.incremental.json'), JSON.stringify(record, null, 4));
-    fs.writeFileSync(join(out, 'editor/import-map.json'), '{"imports":{"b":"2","a":"1"}}');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"b":"2","a":"1"}}');
     fs.writeFileSync(join(out, 'editor/bundled/index.js'), [second, first, '//# sourceMappingURL=other.map'].join('\r\n'));
     const current = inspect();
     assert.equal(current.changed, false);
@@ -110,6 +110,25 @@ test('compiler options, dependency edges and real import-map changes remain sign
     assert.notEqual(inspect().outputs, initial.outputs);
     delete edges.module;
     assert.equal(inspect().outputs, initial.outputs);
-    fs.writeFileSync(join(out, 'editor/import-map.json'), '{"imports":{"a":"2","b":"1"}}');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"a":"2","b":"1"}}');
+    assert.notEqual(inspect().outputs, initial.outputs);
+});
+
+test('project maps and equivalent entry units do not invalidate shared bundles', t => {
+    const { root, out, record } = fixture(t);
+    const index = { features: ['spine-3.8'] };
+    record.options.targets = [{ includeIndex: index }, {}];
+    const stats = {
+        hasFeature: () => true,
+        getUnitsOfFeatures: ids => ids.map(id => id.startsWith('spine-') ? 'spine' : id),
+    };
+    const initial = snapshot(root, out, record, null, stats);
+    const inspect = () => snapshot(root, out, record, initial, stats);
+    fs.unlinkSync(join(out, 'editor/import-map.json'));
+    fs.writeFileSync(join(out, 'preview/import-map.json'), '{"imports":{"spine":"4.2"}}');
+    index.features = ['spine-4.2'];
+    assert.equal(inspect().outputs, initial.outputs);
+    assert.deepEqual(index.features, ['spine-4.2']);
+    index.features.push('audio');
     assert.notEqual(inspect().outputs, initial.outputs);
 });
