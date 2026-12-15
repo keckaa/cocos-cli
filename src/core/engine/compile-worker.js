@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const { createRequire } = require('node:module');
 const { createHash } = require('node:crypto');
 const lockfile = require('proper-lockfile');
+const stringify = require('fast-json-stable-stringify');
 
 function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -19,8 +20,12 @@ function readCache(file) {
     }
 }
 
+function sha256(data) {
+    return createHash('sha256').update(data).digest('hex');
+}
+
 function fileHash(file) {
-    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return sha256(fs.readFileSync(file));
 }
 
 function digest(files, metadata) {
@@ -31,11 +36,34 @@ function digest(files, metadata) {
     return hash.digest('hex');
 }
 
+// Creator concatenates named System.register calls in asynchronous file-read order.
+// Compare only this known output shape. Never execute a bundle to check it.
+function bundleHash(bytes) {
+    const source = bytes.toString('utf8');
+    const { body } = require('acorn').parse(source, { ecmaVersion: 'latest' });
+    const modules = Object.create(null);
+    for (const { type, expression } of body) {
+        const callee = expression?.callee;
+        if (type !== 'ExpressionStatement' || expression.type !== 'CallExpression' ||
+            callee.type !== 'MemberExpression' || callee.computed || callee.object.name !== 'System' ||
+            callee.property.name !== 'register') return null;
+        const [id, deps, factory] = expression.arguments;
+        if (expression.arguments.length !== 3 || typeof id.value !== 'string' || modules[id.value] ||
+            deps.type !== 'ArrayExpression' || !deps.elements.every(item => typeof item?.value === 'string') ||
+            factory.type !== 'FunctionExpression') return null;
+        modules[id.value] = sha256(source.slice(expression.start, expression.end));
+    }
+    return body.length ? sha256(stringify(modules)) : null;
+}
+
 // Reuse QuickCompiler's dependency graph, including sources outside cc.config.json's globs.
 function snapshot(root, out, record, previous) {
     if (record?.options?.rootDir !== root || record.options.outDir !== out || record.targets?.length !== 2) return null;
-    const outputs = ['VERSION', '.incremental.json', 'editor/loader.js'].map(file => join(out, file));
     const inputs = Object.create(null);
+    const bundles = {};
+    const maps = {};
+    const runtime = [join(out, 'VERSION'), join(out, 'editor/loader.js')];
+    const legacyFiles = [join(out, '.incremental.json')];
     let changed = false;
     let needsRebuild = false;
     function watch(file, time) {
@@ -59,20 +87,40 @@ function snapshot(root, out, record, previous) {
                 if (!file.startsWith('\0')) watch(file, info.fileTime);
             }
             for (const [file, time] of Object.entries(target.externalDependencyWatchFiles)) watch(file, time);
-            for (const file of ['import-map.json', 'partial-import-map.json', 'bundled/index.js']) {
-                outputs.push(join(out, dir, file));
+            for (const file of ['import-map.json', 'partial-import-map.json']) {
+                const path = join(out, dir, file);
+                legacyFiles.push(path);
+                maps[path] = readJson(path);
             }
+            const bundle = join(out, dir, 'bundled/index.js');
+            legacyFiles.push(bundle);
+            const bytes = fs.readFileSync(bundle);
+            const raw = sha256(bytes);
+            const old = previous?.bundles?.[dir];
+            const modules = old?.raw === raw ? old.modules : bundleHash(bytes);
+            if (!modules) return null;
+            bundles[dir] = { raw, modules };
             const external = join(out, dir, 'external');
             for (const file of Object.values(target.externalDependencyImportMap)) {
                 if (!fs.existsSync(join(external, decodeURIComponent(file)))) return null;
             }
             for (const file of fs.readdirSync(external, { recursive: true })) {
-                if (file.endsWith('.js')) outputs.push(join(external, file));
+                if (file.endsWith('.js')) runtime.push(join(external, file));
             }
         }
-        return { inputs, outputs: digest(outputs, record.version), changed, needsRebuild };
+        // Keep dependency edges and compiler options, not timestamps or JSON key order.
+        const targets = record.targets.map(target => ({
+            ...target,
+            files: Object.fromEntries(Object.entries(target.files).map(([name, info]) => [name, info.dependencies ?? null])),
+            externalDependencyWatchFiles: Object.keys(target.externalDependencyWatchFiles).sort(),
+        }));
+        const metadata = stringify([record.version, record.options, targets, maps,
+            bundles.editor.modules, bundles.preview.modules]);
+        // A pre-upgrade stamp proves a match only if all original bytes still match.
+        const legacy = previous && !previous.bundles ? digest([...runtime, ...legacyFiles], record.version) : undefined;
+        return { inputs, bundles, outputs: digest(runtime, metadata), legacy, changed, needsRebuild };
     } catch (error) {
-        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        if (error instanceof SyntaxError || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         throw error;
     }
 }
@@ -95,15 +143,22 @@ async function compile(root, out, version, settings, force) {
     try {
         const cache = join(homedir(), '.cocos-cli', 'engine');
         fs.mkdirSync(cache, { recursive: true });
-        const stamp = join(cache, createHash('sha256').update(root).digest('hex') + '.json');
+        const stamp = join(cache, sha256(root) + '.json');
         const incremental = join(out, '.incremental.json');
         const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
         const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
         const config = digest(configFiles, [settings, entries.sort()]);
         const previous = force ? null : readCache(stamp);
         const current = typeof previous?.inputs === 'object' && previous.inputs && snapshot(root, out, readCache(incremental), previous);
-        const intact = current && previous.config === config && previous.outputs === current.outputs;
+        const intact = current && previous.config === config &&
+            previous.outputs === (previous.bundles ? current.outputs : current.legacy);
+        function save({ inputs, bundles, outputs }) {
+            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs }));
+        }
         if (intact && !current.changed) {
+            if (Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
+                save(current);
+            }
             console.log(`${version} 引擎输入和产物未变化，跳过编译。`);
             return;
         }
@@ -114,7 +169,7 @@ async function compile(root, out, version, settings, force) {
         await compiler.compileEngine(root, true, { isNativeScene: false });
         const result = snapshot(root, out, readJson(incremental));
         if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
-        fs.writeFileSync(stamp, JSON.stringify({ config, inputs: result.inputs, outputs: result.outputs }));
+        save(result);
     } finally {
         await release();
     }

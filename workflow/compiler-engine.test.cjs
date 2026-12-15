@@ -5,6 +5,9 @@ const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { snapshot } = require('../src/core/engine/compile-worker');
 
+const first = 'System.register("a", [], function () { return {}; });';
+const second = 'System.register("b", ["a"], function () { return {}; });';
+
 function fixture(t) {
     const root = fs.mkdtempSync(join(tmpdir(), '测试 引擎-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -17,11 +20,13 @@ function fixture(t) {
     const targets = ['editor', 'preview'].map(dir => {
         fs.mkdirSync(join(out, dir, 'bundled'), { recursive: true });
         fs.mkdirSync(join(out, dir, 'external'), { recursive: true });
-        for (const file of ['bundled/index.js', 'import-map.json', 'partial-import-map.json', 'external/%40cc.js']) {
-            fs.writeFileSync(join(out, dir, file), file);
+        fs.writeFileSync(join(out, dir, 'bundled/index.js'), [first, second].join('\n'));
+        fs.writeFileSync(join(out, dir, 'external/%40cc.js'), 'external module');
+        for (const file of ['import-map.json', 'partial-import-map.json']) {
+            fs.writeFileSync(join(out, dir, file), JSON.stringify({ imports: { a: '1', b: '2' } }));
         }
         return {
-            files: { 'main.ts': { status: true, fileTime: fs.statSync(source).mtimeMs }, '\0cc': { status: true } },
+            files: { 'main.ts': { status: true, fileTime: fs.statSync(source).mtimeMs, dependencies: {} }, '\0cc': { status: true } },
             externalDependencyWatchFiles: { 'external.js': fs.statSync(external).mtimeMs },
             externalDependencyImportMap: { cc: '%2540cc.js' },
         };
@@ -64,4 +69,47 @@ test('reject failed transforms, missing dependencies and incomplete or modified 
     fs.writeFileSync(join(out, 'preview/external/%40cc.js'), 'restored');
     fs.unlinkSync(external);
     assert.equal(inspect(), null);
+});
+
+test('Creator reordering registrations and rewriting timestamps and JSON preserves the build', t => {
+    const { inspect, initial, out, record } = fixture(t);
+    record.targets[0].files['main.ts'].fileTime++;
+    record.targets[0].externalDependencyWatchFiles['external.js']++;
+    fs.writeFileSync(join(out, '.incremental.json'), JSON.stringify(record, null, 4));
+    fs.writeFileSync(join(out, 'editor/import-map.json'), '{"imports":{"b":"2","a":"1"}}');
+    fs.writeFileSync(join(out, 'editor/bundled/index.js'), [second, first, '//# sourceMappingURL=other.map'].join('\r\n'));
+    const current = inspect();
+    assert.equal(current.changed, false);
+    assert.notEqual(current.bundles.editor.raw, initial.bundles.editor.raw);
+    assert.equal(current.outputs, initial.outputs);
+});
+
+test('changed code, missing modules and invalid registrations cannot reuse the previous build', t => {
+    const { inspect, initial, out } = fixture(t);
+    const file = join(out, 'preview/bundled/index.js');
+    for (const code of [first, first + second.replace('return {};', 'return { changed: true };'), first + second.replace('["a"]', '[]')]) {
+        fs.writeFileSync(file, code);
+        assert.notEqual(inspect().outputs, initial.outputs);
+    }
+    for (const code of ['', 'System.register(', first + first, first + 'throw new Error();', first + 'System.register("c", [fn()], function () {});']) {
+        fs.writeFileSync(file, code);
+        assert.equal(inspect(), null);
+    }
+});
+
+test('compiler options, dependency edges and real import-map changes remain significant', t => {
+    const { inspect, initial, record, out } = fixture(t);
+    record.options.platform = 'NATIVE';
+    assert.notEqual(inspect().outputs, initial.outputs);
+    delete record.options.platform;
+    delete record.targets[0].files['\0cc'];
+    assert.notEqual(inspect().outputs, initial.outputs);
+    record.targets[0].files['\0cc'] = { status: true };
+    const edges = record.targets[0].files['main.ts'].dependencies;
+    edges.module = { resolved: 'other.ts' };
+    assert.notEqual(inspect().outputs, initial.outputs);
+    delete edges.module;
+    assert.equal(inspect().outputs, initial.outputs);
+    fs.writeFileSync(join(out, 'editor/import-map.json'), '{"imports":{"a":"2","b":"1"}}');
+    assert.notEqual(inspect().outputs, initial.outputs);
 });
