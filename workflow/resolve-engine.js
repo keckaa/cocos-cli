@@ -76,7 +76,7 @@ function resolveBuiltinEngine(homeDir) {
     return path.join(resources, 'resources', '3d', 'engine');
 }
 
-function resolveJavascriptEngine(homeDir) {
+function javascriptSelection(homeDir) {
     const engineJson = path.join(homeDir, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json');
     const data = readJson(engineJson);
     const key = profileKey(REQUIRED_ENGINE_VERSION);
@@ -90,14 +90,18 @@ function resolveJavascriptEngine(homeDir) {
         if (typeof custom !== 'string' || custom.trim() === '') {
             throw new ResolveEngineError(`${engineJson} 的 engine.${key}.javascript.custom 为空。`);
         }
-        return path.resolve(custom.trim());
+        return { path: path.resolve(custom.trim()), builtin: false };
     }
 
     if (javascript.builtin === true) {
-        return resolveBuiltinEngine(homeDir);
+        return { path: resolveBuiltinEngine(homeDir), builtin: true };
     }
 
     throw new ResolveEngineError(`${engineJson} 的 engine.${key}.javascript.builtin 无效。`);
+}
+
+function resolveJavascriptEngine(homeDir) {
+    return javascriptSelection(homeDir).path;
 }
 
 function assertEngineVersion(enginePath) {
@@ -119,7 +123,16 @@ function assertEngineVersion(enginePath) {
     return enginePath;
 }
 
-function writeEngineConfig(workspace, enginePath) {
+function creatorSelection(homeDir, root) {
+    try {
+        const selected = javascriptSelection(homeDir);
+        return { ...selected, matches: fs.existsSync(selected.path) && fs.realpathSync(selected.path) === root };
+    } catch (error) {
+        return { error: error.message };
+    }
+}
+
+function resolveAndWrite(homeDir, workspace, options = {}) {
     const configPath = path.join(workspace, 'config.local.json');
     let config = {};
     if (fs.existsSync(configPath)) {
@@ -129,8 +142,21 @@ function writeEngineConfig(workspace, enginePath) {
         }
         config = parsed;
     }
-    config.engine = toConfigPath(enginePath);
-    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
+    // An automatic update must not replace a developer's CLI selection.
+    let selected;
+    if (options.preserveConfigured && typeof config.engine === 'string' && config.engine.trim()) {
+        const configured = assertEngineVersion(path.resolve(workspace, config.engine));
+        selected = creatorSelection(homeDir, fs.realpathSync(configured));
+        if (!selected.matches) {
+            console.warn(`保留 CLI 引擎 ${configured}，跳过拉取。Creator 设置: ${selected.path ?? selected.error}`);
+            return config.engine;
+        }
+    } else {
+        selected = javascriptSelection(homeDir);
+        config.engine = toConfigPath(assertEngineVersion(selected.path));
+        fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
+    }
+    if (!selected.builtin) pullEngineIfRepository(selected.path, options.pullGit);
     return config.engine;
 }
 
@@ -157,17 +183,12 @@ function pullEngineIfRepository(enginePath, pullGit = pullGitRepository) {
     pullGit(enginePath);
 }
 
-function resolveAndWrite(homeDir, workspace, options = {}) {
-    const enginePath = assertEngineVersion(resolveJavascriptEngine(homeDir));
-    const written = writeEngineConfig(workspace, enginePath);
-    pullEngineIfRepository(enginePath, options.pullGit);
-    return written;
-}
-
 function main() {
     try {
-        const enginePath = resolveAndWrite(require('os').homedir(), path.join(__dirname, '..'));
-        console.log(`已写入 config.local.json engine: ${enginePath}`);
+        const enginePath = resolveAndWrite(require('os').homedir(), path.join(__dirname, '..'), {
+            preserveConfigured: process.env.COCOS_MCP_MANAGER_INSTALL === '1',
+        });
+        console.log(`config.local.json engine: ${enginePath}`);
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`Error: ${message}`);
@@ -184,6 +205,7 @@ module.exports = {
     ResolveEngineError,
     resolveAndWrite,
     resolveJavascriptEngine,
+    creatorSelection,
     resolveCreatorInstall,
     creatorPaths,
 };

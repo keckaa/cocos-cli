@@ -55,6 +55,10 @@ describe('resolveEngineRoot', () => {
         const original = JSON.stringify({ engine: './测试 引擎' });
         writeFileSync(config, original);
         await expect(checkEngine(workspace)).resolves.toMatchObject({ state: 'missing', target: 'editor' });
+        // This temporary engine cannot be the one chosen by the user's Creator.
+        await expect(prepareEngine(workspace, undefined, false, true)).resolves.toMatchObject({
+            state: 'missing', target: 'editor',
+        });
         expect(existsSync(join(engine, 'bin'))).toBe(false);
         const editor = join(engine, ENGINE_EDITOR_DIR);
         mkdirSync(join(editor, 'external'), { recursive: true });

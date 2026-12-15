@@ -10,16 +10,7 @@ import { runEngineBuild } from './compile-process';
 import { inspectArtifacts } from './compile-worker';
 import { editorFilesDigest, editorRuntimeDigest } from './runtime-identity';
 
-const { resolveJavascriptEngine } = require('../../../workflow/resolve-engine.js');
-
-function creatorSelection(root: string) {
-    try {
-        const selected = resolveJavascriptEngine(homedir());
-        return { path: selected, matches: existsSync(selected) && realpathSync(selected) === root };
-    } catch (error) {
-        return { error: (error as Error).message };
-    }
-}
+const { creatorSelection } = require('../../../workflow/resolve-engine.js');
 
 function readProject(project: string) {
     const version = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8')).creator?.version;
@@ -39,22 +30,26 @@ export async function projectEditorRuntime(root: string, project: string) {
 }
 
 /** Both commands leave project settings and Creator's selected engine untouched. */
-async function engineStatus(workspace: string, project: string | undefined, all: boolean, prepare: boolean) {
+async function engineStatus(workspace: string, project: string | undefined, all: boolean, prepare: boolean, ifSelected = false) {
     const root = realpathSync(resolveEngineRoot(workspace));
     const projectRoot = project && realpathSync(project);
     const config = projectRoot ? readProject(projectRoot) : {};
-    const info = { root, version: REQUIRED_ENGINE_VERSION, creator: creatorSelection(root), projectRoot, target: all ? 'all' : 'editor' };
+    const info = { root, version: REQUIRED_ENGINE_VERSION, creator: creatorSelection(homedir(), root), projectRoot, target: all ? 'all' : 'editor' };
+    // Resolve once so the guard and the worker always refer to the same real directory.
+    const readOnly = ifSelected && !info.creator.matches;
     const out = engineDevDir(root);
     // During a concurrent build the files may be temporarily absent. Only the
     // worker holding the engine lock can decide whether preparation is needed.
-    const before = prepare ? undefined : inspectArtifacts(out, all);
+    const before = prepare && !readOnly ? undefined : inspectArtifacts(out, all);
     if (before && !before.digest) return { ...info, ...before };
     if (!config) {
         const disk = before && { sourceDigest: engineSourceDigest(root), artifactsDigest: before.digest };
         return { ...info, ...disk, state: 'unverified', reason: 'project-migration-required' };
     }
     const { readMap, features } = await inspectProjectMaps(root, config);
-    const build = await runEngineBuild(root, !all, features, prepare);
+    const build = readOnly
+        ? { state: 'unverified', reason: 'creator-selection-mismatch', detail: info.creator.error ?? info.creator.path }
+        : await runEngineBuild(root, !all, features, prepare);
     const artifacts = before ?? inspectArtifacts(out, all);
     if (!artifacts.digest) return { ...info, ...artifacts, detail: build.detail ?? build.reason };
     const maps = await Promise.all([readMap(), readMap(true)]);
@@ -67,6 +62,6 @@ export function checkEngine(workspace: string, project?: string, all = false) {
     return engineStatus(workspace, project, all, false);
 }
 
-export function prepareEngine(workspace: string, project?: string, all = false) {
-    return engineStatus(workspace, project, all, true);
+export function prepareEngine(workspace: string, project?: string, all = false, ifSelected = false) {
+    return engineStatus(workspace, project, all, true, ifSelected);
 }

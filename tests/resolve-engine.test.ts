@@ -54,6 +54,41 @@ describe('resolveAndWrite', () => {
         expect(readConfig(workspace)).toEqual({ project: 'keep-me', engine: written });
     });
 
+    test('自动更新保留开发者的相对路径，不拉取任一不同的仓库', () => {
+        const local = join(workspace, '自定义 引擎');
+        writeEngine(local, '3.8.8');
+        for (const root of [local, engine]) mkdirSync(join(root, '.git'));
+        const config = join(workspace, 'config.local.json');
+        const original = '{"project":"keep","engine":"./自定义 引擎"}';
+        writeFileSync(config, original);
+        const pullGit = jest.fn();
+        const update = () => resolveAndWrite(home, workspace, { preserveConfigured: true, pullGit });
+        expect(update()).toBe('./自定义 引擎');
+        const profile = join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json');
+        const select = (custom: string) => writeJson(profile, {
+            engine: { '388': { javascript: { builtin: false, custom } } },
+        });
+        select(engine);
+        expect(update()).toBe('./自定义 引擎');
+        expect(pullGit).not.toHaveBeenCalled();
+        select(local);
+        update();
+        expect(pullGit).toHaveBeenCalledTimes(1);
+        expect(pullGit).toHaveBeenCalledWith(local);
+        expect(readFileSync(config, 'utf8')).toBe(original);
+    });
+
+    test('自动更新不覆盖失效的开发路径，首次安装仍可从 Creator 初始化', () => {
+        writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
+            engine: { '388': { javascript: { builtin: false, custom: engine } } },
+        });
+        const update = () => resolveAndWrite(home, workspace, { preserveConfigured: true });
+        expect(update()).toBe(engine.replace(/\\/g, '/'));
+        writeJson(join(workspace, 'config.local.json'), { engine: './missing' });
+        expect(update).toThrow(/package.json/);
+        expect(readConfig(workspace).engine).toBe('./missing');
+    });
+
     test('没有配置文件时只写入 engine', () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
@@ -90,8 +125,11 @@ describe('resolveAndWrite', () => {
             editor: { Creator3D: [{ version: '3.8.8', unzipDist: install }] },
         });
 
-        const written = resolveAndWrite(home, workspace);
-
+        mkdirSync(join(builtin, '.git'));
+        const pullGit = jest.fn();
+        const written = resolveAndWrite(home, workspace, { pullGit });
+        resolveAndWrite(home, workspace, { pullGit, preserveConfigured: true });
+        expect(pullGit).not.toHaveBeenCalled();
         expect(written).toBe(builtin.replace(/\\/g, '/'));
     });
 

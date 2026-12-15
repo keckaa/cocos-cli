@@ -8,6 +8,8 @@ CLI 运行、脚本服务和编译命令共用 CLI 根目录下的 `config.local
 
 日常使用 `cocos engine-check --project "<工程目录>" --json` 只读检查，或直接运行 `cocos engine-prepare --project "<工程目录>" --json` 按需准备。两者都可省略工程使用默认模块。默认仅要求 Editor 可用，`--all` 同时要求 Preview。准备成功返回 0 和 `state: reusable`，`action` 标明复用（`reuse`）、增量（`incremental`）或重建（`rebuild`）。编译日志写入标准错误。未验证、缺失、异常或执行失败返回非零，请检查 `reason`。
 
+Manager 安装更新时用 `COCOS_MCP_MANAGER_INSTALL=1` 调用安装脚本。`resolve-engine` 保留已配置路径，只同步与 Creator 指向同一真实目录的引擎。首次配置仍读取 Creator 设置。随后 `cocos engine-prepare --if-selected --json` 仅准备与 Creator 选择一致的引擎。选择不一致或无法确认时只读检查已有产物，保留本地调试目录。手动运行原命令的行为不变。
+
 准备命令可以在空目录首次构建。已有产物时，仅在成功记录与剩余产物匹配时自动处理源码变更和主包缺失或为空的情况。Creator 会同时写两个目标，所以写入前还会核对 Preview。工程间仅映射不同可以复用主包。对没有记录、手工修改或无法核实的非空目录，保留现有文件。需要接管这类目录时请先保存调试改动，再显式运行 `npm run compiler:engine`。编译失败后若留下未验证产物，同样按此方式处理。
 
 同一真实路径下的 CLI 准备与编译共用锁，等待者取得锁后重新检查。Creator 界面不使用该锁，请避免同时编译。编译后会再次核对输入和产物。
