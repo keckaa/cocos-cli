@@ -84,6 +84,47 @@ test('Creator reordering registrations and rewriting timestamps and JSON preserv
     assert.equal(current.outputs, initial.outputs);
 });
 
+test('runtime reuses the worker comparison only for matching bytes and parses each new Editor bundle once', t => {
+    const { out, decide } = sharedEngine(t);
+    const file = join(out, 'editor/bundled/index.js');
+    const { editorBundle } = decide();
+    const original = inspectArtifacts(out, false);
+    const before = original.editorDigest(editorBundle);
+    const parse = t.mock.method(require('acorn'), 'parse');
+    const rewrite = code => {
+        fs.writeFileSync(file, code);
+        fs.utimesSync(file, 1700000000, 1700000000);
+        return inspectArtifacts(out, true);
+    };
+    const reordered = [second, first].join('\n');
+    const after = rewrite(reordered);
+    assert.notEqual(inspectArtifacts(out, false).digest, original.digest);
+    assert.equal(after.editorDigest(editorBundle), before);
+    assert.equal(inspectArtifacts(out, false).editorDigest(), before);
+    assert.equal(parse.mock.callCount(), 1);
+    // The worker can supply a matching result even when the process cache is cold.
+    assert.equal(rewrite([first, second].join('\n')).editorDigest(editorBundle), before);
+    assert.equal(parse.mock.callCount(), 1);
+    for (const code of [reordered.replace('return {};', 'return [];'), reordered.replace('["a"]', '["b"]'),
+        reordered.replace('"b"', '"c"'), first]) {
+        assert.notEqual(rewrite(code).editorDigest(editorBundle), before);
+    }
+    assert.equal(parse.mock.callCount(), 5);
+});
+
+test('unrecognized Editor bundles remain byte-sensitive and cannot establish a build record', t => {
+    const { out, inspect } = fixture(t);
+    const file = join(out, 'editor/bundled/index.js');
+    const runtime = code => {
+        fs.writeFileSync(file, code);
+        assert.equal(inspect(), null);
+        return inspectArtifacts(out, false).editorDigest();
+    };
+    for (const code of [first + first, first + 'debug();', 'System.register(']) {
+        assert.notEqual(runtime(code), runtime(code + ' '));
+    }
+});
+
 test('changed code, missing modules and invalid registrations cannot reuse the previous build', t => {
     const { inspect, initial, out } = fixture(t);
     const file = join(out, 'preview/bundled/index.js');

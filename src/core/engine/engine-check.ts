@@ -47,14 +47,14 @@ async function engineStatus(workspace: string, project: string | undefined, all:
         return { ...info, ...disk, state: 'unverified', reason: 'project-migration-required' };
     }
     const { readMap, features } = await inspectProjectMaps(root, config);
-    const build = readOnly
+    const { editorBundle, ...build } = readOnly
         ? { state: 'unverified', reason: 'creator-selection-mismatch', detail: info.creator.error ?? info.creator.path }
         : await runEngineBuild(root, !all, features, prepare);
     const artifacts = before ?? inspectArtifacts(out, all);
     if (!artifacts.digest) return { ...info, ...artifacts, detail: build.detail ?? build.reason };
     const maps = await Promise.all([readMap(), readMap(true)]);
     const mappingDigest = canonicalEnvironmentDigest(maps);
-    const engineRuntimeDigest = editorRuntimeDigest(editorFilesDigest(root, all ? undefined : artifacts.digest), maps[0]);
+    const engineRuntimeDigest = editorRuntimeDigest(editorFilesDigest(root, artifacts.editorDigest(editorBundle)), maps[0]);
     return { ...info, sourceDigest: engineSourceDigest(root), artifactsDigest: artifacts.digest, mappingDigest, engineRuntimeDigest, ...build };
 }
 

@@ -33,7 +33,9 @@ describe('external snapshot applied environment identity', () => {
         put(editor + '/partial-import-map.json', '{"imports":{"cc":"entry"}}');
         put(editor + '/external/helper.js', 'helper');
         put(editor + '/loader.js', 'loader');
-        put(editor + '/bundled/index.js', 'bundle');
+        const a = 'System.register("a", [], function () {});';
+        const b = 'System.register("b", ["a"], function () {});';
+        put(editor + '/bundled/index.js', a + b);
         put('platforms/nodejs/builtin/index.js', 'web');
         put('platforms/nodejs/engine/index.js', 'adapter');
         const source = engineSourceDigest(root);
@@ -41,12 +43,23 @@ describe('external snapshot applied environment identity', () => {
         const before = runtime();
         put('bin/.cache/dev/preview/bundled/index.js', 'preview');
         put(editor + '/import-map.json', 'unrelated Creator mapping');
+        put(editor + '/bundled/index.js', b + a);
         expect(runtime()).toBe(before);
         expect(runtime('4.2')).not.toBe(before);
-        put(editor + '/bundled/index.js', 'rebuilt');
+        put(editor + '/bundled/index.js', a + b.replace('["a"]', '["b"]'));
         expect(engineSourceDigest(root)).toBe(source);
         expect(runtime()).not.toBe(before);
-        put(editor + '/bundled/index.js', 'bundle');
+        put(editor + '/bundled/index.js', a + b);
+        for (const [file, original, edited] of [
+            ['/external/helper.js', 'helper', 'edited'],
+            ['/loader.js', 'loader', 'edited'],
+            ['/partial-import-map.json', '{"imports":{"cc":"entry"}}', '{"imports":{"cc":"other"}}'],
+        ]) {
+            put(editor + file, edited);
+            expect(runtime()).not.toBe(before);
+            put(editor + file, original);
+        }
+        expect(runtime()).toBe(before);
         put('bin/.editor/web-adapter.js', 'web');
         const compiled = runtime();
         expect(compiled).not.toBe(before);

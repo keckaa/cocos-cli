@@ -56,6 +56,24 @@ function bundleHash(bytes) {
     return body.length ? sha256(stringify(modules)) : null;
 }
 
+// Keep only hashes between MCP checks. Always match the bytes, never size or mtime.
+let lastEditorBundle;
+function identifyBundle(bytes, raw, previous, editor) {
+    if (editor && lastEditorBundle?.raw === raw) return lastEditorBundle;
+    let modules = previous?.raw === raw ? previous.modules : undefined;
+    if (modules === undefined) {
+        try {
+            modules = bundleHash(bytes);
+        } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+            modules = null;
+        }
+    }
+    const bundle = { raw, modules };
+    if (editor) lastEditorBundle = bundle;
+    return bundle;
+}
+
 // Include the helper chunks referenced by external scripts, not just the top-level imports.
 function externalScripts(dir) {
     return fs.readdirSync(dir, { recursive: true }).filter(file => file.endsWith('.js'));
@@ -111,10 +129,8 @@ function snapshot(root, out, record, previous, stats, editorOnly = false) {
                 bundles[dir] = old;
             } else {
                 const bytes = fs.readFileSync(bundle);
-                const raw = sha256(bytes);
-                const modules = old?.raw === raw ? old.modules : bundleHash(bytes);
-                if (!modules) return null;
-                bundles[dir] = { raw, modules };
+                bundles[dir] = identifyBundle(bytes, sha256(bytes), old, dir === 'editor');
+                if (!bundles[dir].modules) return null;
             }
             const external = join(out, dir, 'external');
             for (const file of Object.values(target.externalDependencyImportMap)) {
@@ -196,12 +212,24 @@ function inspectArtifacts(out, all) {
             for (const script of scripts) files.push(dir + '/external/' + script);
         }
         const hash = createHash('sha256').update(stringify(maps));
+        const editor = createHash('sha256').update(stringify(maps.editor));
+        let main;
         for (const file of files.sort()) {
             const bytes = fs.readFileSync(join(out, file));
             if (!bytes.length) return { state: 'invalid', reason: 'empty-file', file: join(out, file) };
-            hash.update(file).update(sha256(bytes));
+            const raw = sha256(bytes);
+            hash.update(file).update(raw);
+            if (file === 'editor/bundled/index.js') main = { bytes, raw };
+            else if (file.startsWith('editor/')) editor.update(file).update(raw);
         }
-        return { digest: hash.digest('hex') };
+        // A read-only check inspects files before launching Creator. Wait for its
+        // module comparison so we need neither a second parse nor a second read.
+        /** @param {{raw: string, modules: string}} [known] */
+        function editorDigest(known) {
+            const { raw, modules } = identifyBundle(main.bytes, main.raw, known, true);
+            return editor.copy().update(modules ? 'modules:' + modules : raw).digest('hex');
+        }
+        return { digest: hash.digest('hex'), editorDigest };
     } catch (error) {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { state: 'missing', reason: 'missing-file', file: error.path };
         if (error instanceof SyntaxError || error instanceof URIError) return { state: 'invalid', reason: 'invalid-map' };
@@ -362,16 +390,19 @@ async function compile(root, out, version, settings, mode, features) {
 
 function checkProjectUnits(build, features) {
     const { state, reason, config, current, stats } = build;
-    const inputsDigest = current && sha256(stringify([config, current.inputs]));
+    const evidence = {
+        inputsDigest: current && sha256(stringify([config, current.inputs])),
+        editorBundle: current?.bundles.editor,
+    };
     if (state !== 'unverified') {
         if (!current.editorUnits || !features.every(id => stats.hasFeature(id))) {
-            return { state: 'unverified', reason: 'unknown-entry-units', inputsDigest };
+            return { state: 'unverified', reason: 'unknown-entry-units', ...evidence };
         }
         if (stringify(current.editorUnits) !== stringify(stats.getUnitsOfFeatures(features))) {
-            return { state: 'unverified', reason: 'project-entry-mismatch', inputsDigest };
+            return { state: 'unverified', reason: 'project-entry-mismatch', ...evidence };
         }
     }
-    return { state, reason, inputsDigest };
+    return { state, reason, ...evidence };
 }
 
 module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, withCompileLock, verifyInputs };

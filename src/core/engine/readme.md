@@ -28,4 +28,6 @@ Creator 生成的最终 `import-map.json` 属于其当前工程。CLI 加载时�
 
 `engine-check --project "<工程目录>" --json` 的 `engineRuntimeDigest` 对应 Node 加载的 Editor 文件、选中的 Node 适配器和工程实际使用的 Editor 导入映射。即使加上 `--all`，该字段也只描述 Editor。原有 `mappingDigest` 仍覆盖工程的两套映射。运行摘要相同仅说明运行内容匹配，源码与产物的对应关系由 `state` 单独表示。
 
+运行摘要沿用编译检查的模块比较方式。Creator 只调整具名模块注册顺序时，`artifactsDigest` 仍反映主包字节变化，`engineRuntimeDigest` 保持不变。模块名、依赖或代码变化都会改变运行摘要。遇到重复模块名、额外顶层语句或无法解析的主包时，运行摘要按原始字节计算。升级到此版本后应重启旧 MCP 进程，使两端使用相同的摘要算法。
+
 MCP 启动前后核对引擎文件，并将交给加载器的映射计入 `cocos.externalSnapshot` v2 的 `environment.engineRuntimeDigest`。外部快照准备前和签发回执前会重新读取磁盘及工程配置。旧进程仍报告加载时的版本。若磁盘已验证可复用但运行摘要不一致，重启该工程的 MCP 即可。服务状态查询、普通启动和本地调试不会触发编译。
