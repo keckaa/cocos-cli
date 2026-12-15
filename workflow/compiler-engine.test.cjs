@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { snapshot } = require('../src/core/engine/compile-worker');
+const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits } = require('../src/core/engine/compile-worker');
 
 const first = 'System.register("a", [], function () { return {}; });';
 const second = 'System.register("b", ["a"], function () { return {}; });';
@@ -23,7 +23,7 @@ function fixture(t) {
         fs.writeFileSync(join(out, dir, 'bundled/index.js'), [first, second].join('\n'));
         fs.writeFileSync(join(out, dir, 'external/%40cc.js'), 'external module');
         for (const file of ['import-map.json', 'partial-import-map.json']) {
-            fs.writeFileSync(join(out, dir, file), JSON.stringify({ imports: { a: '1', b: '2' } }));
+            fs.writeFileSync(join(out, dir, file), JSON.stringify({ imports: { cc: 'q-bundled:///virtual/cc.js', a: '1', b: '2', lib: './external/%2540cc.js' } }));
         }
         return {
             files: { 'main.ts': { status: true, fileTime: fs.statSync(source).mtimeMs, dependencies: {} }, '\0cc': { status: true } },
@@ -76,7 +76,7 @@ test('Creator reordering registrations and rewriting timestamps and JSON preserv
     record.targets[0].files['main.ts'].fileTime++;
     record.targets[0].externalDependencyWatchFiles['external.js']++;
     fs.writeFileSync(join(out, '.incremental.json'), JSON.stringify(record, null, 4));
-    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"b":"2","a":"1"}}');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"b":"2","a":"1","cc":"q-bundled:///virtual/cc.js","lib":"./external/%2540cc.js"}}');
     fs.writeFileSync(join(out, 'editor/bundled/index.js'), [second, first, '//# sourceMappingURL=other.map'].join('\r\n'));
     const current = inspect();
     assert.equal(current.changed, false);
@@ -110,7 +110,7 @@ test('compiler options, dependency edges and real import-map changes remain sign
     assert.notEqual(inspect().outputs, initial.outputs);
     delete edges.module;
     assert.equal(inspect().outputs, initial.outputs);
-    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"a":"2","b":"1"}}');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{"imports":{"a":"2","b":"1","cc":"q-bundled:///virtual/cc.js","lib":"./external/%2540cc.js"}}');
     assert.notEqual(inspect().outputs, initial.outputs);
 });
 
@@ -123,6 +123,9 @@ test('project maps and equivalent entry units do not invalidate shared bundles',
         getUnitsOfFeatures: ids => ids.map(id => id.startsWith('spine-') ? 'spine' : id),
     };
     const initial = snapshot(root, out, record, null, stats);
+    const build = { state: 'reusable', reason: 'matched', current: initial, config: 'config', stats };
+    assert.equal(checkProjectUnits(build, ['spine-4.2']).state, 'reusable');
+    assert.equal(checkProjectUnits(build, ['spine-4.2', 'audio']).reason, 'project-entry-mismatch');
     const inspect = () => snapshot(root, out, record, initial, stats);
     fs.unlinkSync(join(out, 'editor/import-map.json'));
     fs.writeFileSync(join(out, 'preview/import-map.json'), '{"imports":{"spine":"4.2"}}');
@@ -131,4 +134,59 @@ test('project maps and equivalent entry units do not invalidate shared bundles',
     assert.deepEqual(index.features, ['spine-4.2']);
     index.features.push('audio');
     assert.notEqual(inspect().outputs, initial.outputs);
+});
+
+test('check and compile share the same decision without writing or trusting an absent record', t => {
+    const { root, out, initial, source } = fixture(t);
+    const previous = { ...initial, config: 'config' };
+    const check = (stamp = previous) => inspectBuild(root, out, 'config', stamp, null, true);
+    assert.equal(check(null).state, 'unverified');
+    assert.equal(check({ ...previous, inputs: {} }).state, 'unverified');
+    assert.equal(check().state, 'reusable');
+    assert.equal(check({ ...previous, editor: undefined }).state, 'reusable');
+    assert.equal(check({ ...previous, config: 'old' }).state, 'rebuild');
+    fs.utimesSync(source, 1700000010, 1700000010);
+    assert.equal(check().state, 'reusable');
+    fs.writeFileSync(source, 'changed');
+    assert.equal(check().state, 'incremental');
+    fs.utimesSync(source, 1700000000, 1700000000);
+    assert.equal(check().state, 'rebuild');
+    fs.unlinkSync(join(out, '.incremental.json'));
+    assert.equal(check().state, 'unverified');
+    assert.equal(fs.existsSync(join(out, '.incremental.json')), false);
+    assert.equal(fs.readFileSync(join(out, 'VERSION'), 'utf8'), '3');
+});
+
+test('Editor proof is independent of Preview and preserves old combined proofs', t => {
+    const { root, out, initial } = fixture(t);
+    const previous = { ...initial, config: 'config' };
+    const editor = () => inspectBuild(root, out, 'config', previous, null, true);
+    const original = inspectArtifacts(out, false).digest;
+    assert.match(original, /^[0-9a-f]{64}$/);
+    assert.equal(inspectBuild(root, out, 'config', previous).state, 'reusable');
+    fs.unlinkSync(join(out, 'preview/bundled/index.js'));
+    assert.equal(inspectArtifacts(out, true).state, 'missing');
+    assert.equal(inspectArtifacts(out, false).digest, original);
+    assert.equal(editor().state, 'reusable');
+    assert.equal(inspectBuild(root, out, 'config', previous).state, 'unverified');
+    assert.equal(inspectBuild(root, out, 'config', { ...previous, editor: undefined }, null, true).state, 'unverified');
+    fs.writeFileSync(join(out, 'editor/loader.js'), 'new loader');
+    assert.equal(editor().state, 'unverified');
+    assert.notEqual(inspectArtifacts(out, false).digest, original);
+});
+
+test('runtime diagnosis checks external helpers and partial maps independently of compiler metadata', t => {
+    const { out } = fixture(t);
+    const check = () => inspectArtifacts(out, false);
+    const original = check().digest;
+    for (const file of ['VERSION', '.incremental.json', 'editor/import-map.json']) fs.unlinkSync(join(out, file));
+    assert.equal(check().digest, original);
+    fs.writeFileSync(join(out, 'editor/external/helper.js'), 'helper');
+    assert.notEqual(check().digest, original);
+    fs.unlinkSync(join(out, 'editor/external/%40cc.js'));
+    assert.equal(check().state, 'missing');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{');
+    assert.equal(check().state, 'invalid');
+    fs.writeFileSync(join(out, 'editor/partial-import-map.json'), '{}');
+    assert.equal(check().state, 'invalid');
 });

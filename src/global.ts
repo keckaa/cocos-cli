@@ -17,10 +17,12 @@ function requireEnginePath(): string {
     }
 }
 
+// Diagnostics must be able to report a missing engine before normal startup.
+let resolvedEngine: string | undefined;
 export const GlobalPaths = {
     staticDir: join(workspace, 'static'),
     workspace,
-    enginePath: requireEnginePath(),
+    get enginePath() { return resolvedEngine ??= requireEnginePath(); },
 };
 
 /**

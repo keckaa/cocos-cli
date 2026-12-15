@@ -48,6 +48,10 @@
 
    安装依赖不会编译引擎。使用自定义引擎时，在配置好 `config.local.json` 的 `engine` 后运行 `npm run compiler:engine`。它使用 Dashboard 登记的 Creator 3.8.8，输入和产物未变化时跳过。内置引擎直接使用已有产物。
 
+   用 `cocos engine-check --project "<工程目录>" --json` 只读检查 CLI 配置的引擎。省略工程时使用默认模块。默认检查 MCP 使用的 Editor，加 `--all` 同时检查 Creator Preview。命令报告 Creator 选择的目录是否一致，分别计算源码、磁盘产物和工程映射摘要。有可信编译记录时再用 Creator 核对实际编译输入。请按需调用，避免在状态轮询中扫描引擎。
+
+   检查完成返回 0，调用方应读取 `state` 和 `reason`。只有 `reusable` 表示已验证可复用。`unverified` 表示证据不足（包括手动编译、旧工程待迁移或缺少 Creator），`missing` 和 `invalid` 表示所需文件缺失或异常，`incremental` 和 `rebuild` 表示检测到输入变化。配置错误等无法完成检查的情况返回非零。查询不会启动 MCP、拉取仓库、写入编译记录或执行编译。结果只描述磁盘状态，不能证明已启动进程加载了相同版本。
+
 3. **更新**
 
    ```bash

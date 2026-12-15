@@ -48,6 +48,10 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    Installing dependencies does not compile the engine. For a custom engine, set `engine` in `config.local.json` and run `npm run compiler:engine`. This uses Creator 3.8.8 registered in Dashboard and skips unchanged inputs and outputs. The built-in engine comes precompiled.
 
+   Run `cocos engine-check --project "<project path>" --json` to inspect the configured engine without starting MCP, pulling updates, writing build records or compiling. Omit the project for default modules. The default target is Editor, used by MCP. Add `--all` to include Creator Preview. Run on demand, since the check hashes source files, disk artifacts and project maps. These describe disk state only.
+
+   A completed check exits 0. Read `state` and `reason`. Only `reusable` confirms a match with a successful build. `unverified` indicates insufficient evidence, including manual builds or pending project migration. `missing` and `invalid` report artifact problems. `incremental` and `rebuild` indicate input changes. Errors preventing inspection exit nonzero.
+
 3. **Update**
 
    ```bash

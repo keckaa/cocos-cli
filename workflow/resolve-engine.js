@@ -183,6 +183,7 @@ module.exports = {
     REQUIRED_ENGINE_VERSION,
     ResolveEngineError,
     resolveAndWrite,
+    resolveJavascriptEngine,
     resolveCreatorInstall,
     creatorPaths,
 };

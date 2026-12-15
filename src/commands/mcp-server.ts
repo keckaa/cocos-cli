@@ -1,6 +1,5 @@
 import chalk from 'chalk';
 import { BaseCommand, CommandUtils } from './base';
-import { startServer } from '../mcp/start-server';
 
 /**
  * MCP Server 命令类
@@ -25,6 +24,7 @@ export class McpServerCommand extends BaseCommand {
 
                     CommandUtils.showMcpServerInfo(resolvedPath, port);
                     // 启动 MCP 服务器
+                    const { startServer } = await import('../mcp/start-server');
                     await startServer(resolvedPath, port);
 
                     // 保持进程运行

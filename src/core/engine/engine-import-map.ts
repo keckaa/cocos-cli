@@ -27,6 +27,14 @@ export function filterEngineModules(features: string[], limits: IModuleConfig['e
     return features;
 }
 
+// Creator's editor ships all supported features, with one Spine implementation.
+export function editorFeatures(stats: StatsQuery, config: IEngineModuleConfig, modules: IModuleConfig) {
+    const editor = stats.getFeatures().filter(id => !id.startsWith('spine-'));
+    editor.push(config.includeModules.find(id => id.startsWith('spine-')) ?? 'spine-3.8');
+    const env = stats.constantManager.genCCEnvConstants({ mode: 'EDITOR', platform: 'HTML5', flags: { DEBUG: true } });
+    return filterEngineModules(editor, modules.envLimitModule, env);
+}
+
 // buildImportMap writes into the target directory. Use the same ccbuild rules
 // in memory so multiple projects can read one immutable Editor bundle.
 export async function engineImportMap(
@@ -39,14 +47,7 @@ export async function engineImportMap(
     const platform = 'HTML5';
     const mode = 'PREVIEW';
     const flags = { DEBUG: true };
-    let features = config.includeModules;
-    if (!preview) {
-        // Creator's editor ships all supported features, with one Spine implementation.
-        const editor = stats.getFeatures().filter(id => !id.startsWith('spine-'));
-        editor.push(features.find(id => id.startsWith('spine-')) ?? 'spine-3.8');
-        const env = stats.constantManager.genCCEnvConstants({ mode: 'EDITOR', platform, flags });
-        features = filterEngineModules(editor, modules.envLimitModule, env);
-    }
+    const features = preview ? config.includeModules : editorFeatures(stats, config, modules);
     const buildTimeConstants: Record<string, boolean | number | string> = {
         ...stats.constantManager.genBuildTimeConstants({ mode, platform, flags }),
         ...stats.getIntrinsicFlagsOfFeatures(features),

@@ -1,16 +1,15 @@
-import { engineImportMap } from './engine-import-map';
+import { editorFeatures, engineImportMap } from './engine-import-map';
 import { StatsQuery } from '@cocos/ccbuild';
 import { engineDevDir } from '../../engine-root';
 import fse from 'fs-extra';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { EngineInfo } from './@types/public';
-import type { IEngineConfig, IEngineModuleConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
+import type { IEngineConfig, IEngineModuleConfig, IEngineProjectConfig, IInitEngineInfo, IJointTextureLayoutPreviewResult } from './@types/config';
 import type { CategoryDetail, IFeatureItem, IModuleConfig, IModuleItem, ModuleRenderConfig } from './@types/modules';
 import { join } from 'path';
 import { cloneDeep } from 'lodash';
 import { resolveEngineConfig } from './module-config';
 import { configurationManager, configurationRegistry, IBaseConfiguration } from '../configuration';
-import { assetManager } from '../assets';
 import { getEngineDynamicConfigContribution, getEngineRenderConfig, getLocalizedEngineRenderConfig } from './dynamic-metadata';
 import { createEngineMetadataNodes } from './metadata';
 import i18n from '../base/i18n';
@@ -409,6 +408,18 @@ class EngineManager implements IEngine {
         return this;
     }
 
+    // No project initialization, configuration migrations or engine execution during inspection.
+    static async inspectProjectMaps(root: string, project: Partial<IEngineProjectConfig>) {
+        const engine = new EngineManager();
+        engine.initRenderConfig2ModuleConfigCache(getEngineRenderConfig(root));
+        const config = resolveEngineConfig(engine.resolveDefaultConfig(root), project);
+        const stats = await StatsQuery.create(root);
+        const features = editorFeatures(stats, config, engine.moduleConfigCache);
+        const maps = await Promise.all([false, true].map(preview =>
+            engineImportMap(stats, config, engine.moduleConfigCache, preview)));
+        return { maps, features };
+    }
+
     private stats?: Promise<StatsQuery>;
 
     async getImportMap(config: IEngineModuleConfig = this.getConfig(), preview = false) {
@@ -466,7 +477,7 @@ class EngineManager implements IEngine {
         const modules = this.getConfig().includeModules || [];
         const { physicsConfig, macroConfig, customLayers, sortingLayers, highQuality, renderPipeline, customPipeline, customJointTextureLayouts } = this.getConfig();
         const enableCustomPipeline = info.enableCustomPipeline ?? customPipeline;
-        const bundles = assetManager.queryAssets({ isBundle: true }).map((item: any) => item.meta?.userData?.bundleName ?? item.name);
+        const bundles = await this.getBundleNames();
         const builtinAssets = info.serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
         const defaultConfig = {
@@ -546,9 +557,14 @@ class EngineManager implements IEngine {
         return this;
     }
 
+    private async getBundleNames() {
+        const { assetManager } = await import('../assets');
+        return assetManager.queryAssets({ isBundle: true }).map((item: any) => item.meta?.userData?.bundleName ?? item.name);
+    }
+
     async getGameConfig(serverURL: string, importBase: string, nativeBase: string, isPreview?: boolean) {
         const { physicsConfig, macroConfig, customLayers, sortingLayers, highQuality, renderPipeline, customPipeline, customJointTextureLayouts } = this.getConfig();
-        const bundles = assetManager.queryAssets({ isBundle: true }).map((item: any) => item.meta?.userData?.bundleName ?? item.name);
+        const bundles = await this.getBundleNames();
         const builtinAssets = serverURL && await this.queryInternalAssetList(this.getInfo().typescript.path);
         const resolvedCustomJointTextureLayouts = await resolveCustomJointTextureLayouts(customJointTextureLayouts);
         return {
@@ -665,6 +681,7 @@ class EngineManager implements IEngine {
 const Engine = new EngineManager();
 
 export { Engine };
+export const inspectProjectMaps = EngineManager.inspectProjectMaps;
 
 /**
  * 初始化 engine

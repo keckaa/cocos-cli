@@ -5,35 +5,60 @@ import { join } from 'node:path';
 import { GlobalPaths } from '../../global';
 import { engineDevDir, REQUIRED_ENGINE_VERSION } from '../../engine-root';
 import { createDefaultEngineModuleSettings } from './module-config-defaults';
+import { stampPath } from './compile-worker';
 
 const { resolveCreatorInstall, creatorPaths } = require('../../../workflow/resolve-engine.js');
 
-/** Run Creator's own compiler in a separate process, without launching the editor UI. */
-export async function startCompileEngineProcess(force = false): Promise<void> {
-    const install = resolveCreatorInstall(homedir());
-    const { executable, resources } = creatorPaths(install);
+function creator(root: string) {
+    const { executable, resources } = creatorPaths(resolveCreatorInstall(homedir()));
     if (!existsSync(executable)) {
         throw new Error(`未找到 Creator ${REQUIRED_ENGINE_VERSION} 可执行文件 ${executable}`);
     }
-    const root = realpathSync(GlobalPaths.enginePath);
     const builtin = join(resources, 'resources', '3d', 'engine');
-    if (existsSync(builtin) && realpathSync(builtin) === root) {
-        throw new Error('不能在 Creator 安装目录内编译内置引擎，请配置自定义 3.8.8 引擎。');
-    }
+    return { executable, builtin: existsSync(builtin) && realpathSync(builtin) === root };
+}
+
+/** Use the same QuickCompiler and ccbuild as Creator for both decisions. */
+function runWorker(executable: string, root: string, mode: '--check-editor' | '--check' | '--force' | '--compile', features?: string[]) {
+    const check = mode === '--check-editor' || mode === '--check';
     const settings = createDefaultEngineModuleSettings(root);
-    const args = [join(__dirname, 'compile-worker.js'), root, engineDevDir(root), REQUIRED_ENGINE_VERSION, JSON.stringify(settings)];
-    if (force) args.push('--force');
-    console.log(`Creator ${REQUIRED_ENGINE_VERSION} 引擎编译目录 ${root}`);
-    await new Promise<void>((resolve, reject) => {
+    const args = [join(__dirname, 'compile-worker.js'), root, engineDevDir(root), REQUIRED_ENGINE_VERSION, JSON.stringify(settings), mode];
+    if (features) args.push(JSON.stringify(features));
+    return new Promise<string>((resolve, reject) => {
         const child = spawn(executable, ['--max-old-space-size=8192', ...args], {
             env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-            stdio: 'inherit',
+            stdio: check ? ['ignore', 'pipe', 'inherit'] : 'inherit',
             windowsHide: true,
         });
+        let result = '';
+        child.stdout?.setEncoding('utf8').on('data', chunk => { result += chunk; });
         child.once('error', reject);
         child.once('close', (code, signal) => {
-            if (code === 0) resolve();
-            else reject(new Error(`Creator 引擎编译失败 (${signal ?? code})`));
+            if (code === 0) resolve(result);
+            else reject(new Error(`Creator 引擎${check ? '检查' : '编译'}失败 (${signal ?? code})`));
         });
     });
+}
+
+export async function checkEngineBuild(root: string, editorOnly: boolean, features: string[]) {
+    let install;
+    try {
+        install = creator(root);
+    } catch (error) {
+        return { state: 'unverified', reason: 'creator-unavailable', detail: (error as Error).message };
+    }
+    const { executable, builtin } = install;
+    if (builtin) return { state: 'unverified', reason: 'builtin' };
+    if (!existsSync(stampPath(root))) return { state: 'unverified', reason: 'no-build-record' };
+    return JSON.parse(await runWorker(executable, root, editorOnly ? '--check-editor' : '--check', features));
+}
+
+export async function startCompileEngineProcess(force = false): Promise<void> {
+    const root = realpathSync(GlobalPaths.enginePath);
+    const { executable, builtin } = creator(root);
+    if (builtin) {
+        throw new Error('不能在 Creator 安装目录内编译内置引擎，请配置自定义 3.8.8 引擎。');
+    }
+    console.log(`Creator ${REQUIRED_ENGINE_VERSION} 引擎编译目录 ${root}`);
+    await runWorker(executable, root, force ? '--force' : '--compile');
 }

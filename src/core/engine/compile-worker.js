@@ -1,7 +1,7 @@
 // Runs inside Creator's Electron in Node mode, from either the source checkout or dist.
 const fs = require('node:fs');
 const { homedir } = require('node:os');
-const { join } = require('node:path');
+const { join, dirname, sep } = require('node:path');
 const { createRequire } = require('node:module');
 const { createHash } = require('node:crypto');
 const lockfile = require('proper-lockfile');
@@ -56,15 +56,23 @@ function bundleHash(bytes) {
     return body.length ? sha256(stringify(modules)) : null;
 }
 
+// Include the helper chunks referenced by external scripts, not just the top-level imports.
+function externalScripts(dir) {
+    return fs.readdirSync(dir, { recursive: true }).filter(file => file.endsWith('.js'));
+}
+
 // Reuse QuickCompiler's dependency graph, including sources outside cc.config.json's globs.
-function snapshot(root, out, record, previous, stats) {
-    if (record?.options?.rootDir !== root || record.options.outDir !== out || record.targets?.length !== 2) return null;
+function snapshot(root, out, record, previous, stats, editorOnly = false) {
+    if (record?.options?.rootDir !== root || record.options.outDir !== out || !Array.isArray(record.targets)) return null;
+    if (!editorOnly && record.targets.length !== 2) return null;
     const inputs = Object.create(null);
     const bundles = {};
     const maps = {};
     const runtime = [join(out, 'VERSION'), join(out, 'editor/loader.js')];
     const legacyFiles = [join(out, '.incremental.json')];
-    const upgrade = previous && !previous.projectMaps;
+    const upgrade = !editorOnly && previous && !previous.projectMaps;
+    const dirs = editorOnly ? ['editor'] : ['editor', 'preview'];
+    let editorFiles;
     let changed = false;
     let needsRebuild = false;
     function watch(file, time) {
@@ -80,7 +88,7 @@ function snapshot(root, out, record, previous, stats) {
         }
     }
     try {
-        for (const [index, dir] of ['editor', 'preview'].entries()) {
+        for (const [index, dir] of dirs.entries()) {
             const target = record.targets[index];
             if (!target?.files || !target.externalDependencyWatchFiles || !target.externalDependencyImportMap) return null;
             for (const [file, info] of Object.entries(target.files)) {
@@ -104,12 +112,11 @@ function snapshot(root, out, record, previous, stats) {
             for (const file of Object.values(target.externalDependencyImportMap)) {
                 if (!fs.existsSync(join(external, decodeURIComponent(file)))) return null;
             }
-            for (const file of fs.readdirSync(external, { recursive: true })) {
-                if (file.endsWith('.js')) runtime.push(join(external, file));
-            }
+            for (const file of externalScripts(external)) runtime.push(join(external, file));
+            if (dir === 'editor') editorFiles = runtime.slice();
         }
         // Keep dependency edges and compiler options, not timestamps or JSON key order.
-        const targets = record.targets.map(target => ({
+        const targets = record.targets.slice(0, dirs.length).map(target => ({
             ...target,
             files: Object.fromEntries(Object.entries(target.files).map(([name, info]) => [name, info.dependencies ?? null])),
             externalDependencyWatchFiles: Object.keys(target.externalDependencyWatchFiles).sort(),
@@ -122,6 +129,7 @@ function snapshot(root, out, record, previous, stats) {
         // versions normally export the same unit, but custom configurations may differ.
         const options = structuredClone(record.options);
         if (options.targets && !Array.isArray(options.targets)) return null;
+        if (editorOnly && options.targets) options.targets = options.targets.slice(0, 1);
         for (const target of options.targets ?? []) {
             const index = target?.includeIndex;
             if (index && stats) {
@@ -129,7 +137,12 @@ function snapshot(root, out, record, previous, stats) {
                 index.features = stats.getUnitsOfFeatures(index.features);
             }
         }
-        const outputs = outputHash(options, maps);
+        // Keep the existing combined stamp compatible. A separate Editor proof
+        // lets an MCP-only query ignore missing or stale Preview files.
+        const partial = join(out, 'editor/partial-import-map.json');
+        const editor = digest(editorFiles, stringify([record.version,
+            { ...options, targets: options.targets?.slice(0, 1) }, targets[0], maps[partial], bundles.editor.modules]));
+        const outputs = editorOnly ? editor : outputHash(options, maps);
         let legacy;
         if (upgrade) {
             if (previous.bundles) {
@@ -142,59 +155,126 @@ function snapshot(root, out, record, previous, stats) {
                 legacy = digest([...runtime, ...legacyFiles], record.version);
             }
         }
-        return { inputs, bundles, outputs, legacy, changed, needsRebuild, projectMaps: true };
+        const editorUnits = options.targets?.[0]?.includeIndex?.features;
+        return { inputs, bundles, outputs, editor, editorUnits, legacy, changed, needsRebuild, projectMaps: true };
     } catch (error) {
-        if (error instanceof SyntaxError || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        if (error instanceof SyntaxError || error instanceof URIError || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
         throw error;
     }
 }
 
-async function compile(root, out, version, settings, force) {
+// Runtime files are independently observable even without a compiler record.
+// Do not treat missing transform caches, VERSION or a final project map as damage.
+function inspectArtifacts(out, all) {
+    const files = ['editor/loader.js'];
+    const maps = {};
+    try {
+        for (const dir of all ? ['editor', 'preview'] : ['editor']) {
+            const partial = join(out, dir, 'partial-import-map.json');
+            const map = readJson(partial);
+            if (!map?.imports || typeof map.imports !== 'object' || Array.isArray(map.imports) || (dir === 'editor' && !map.imports.cc)) {
+                return { state: 'invalid', reason: 'invalid-map', file: partial };
+            }
+            maps[dir] = map;
+            files.push(dir + '/bundled/index.js');
+            const external = join(out, dir, 'external');
+            const scripts = new Set(externalScripts(external).map(name => name.split(sep).join('/')));
+            for (const value of Object.values(map.imports)) {
+                if (typeof value !== 'string') return { state: 'invalid', reason: 'invalid-map', file: partial };
+                if (!value.startsWith('./external/')) continue;
+                const script = decodeURIComponent(value.slice('./external/'.length));
+                if (!scripts.has(script)) return { state: 'missing', reason: 'missing-file', file: join(external, script) };
+            }
+            for (const script of scripts) files.push(dir + '/external/' + script);
+        }
+        const hash = createHash('sha256').update(stringify(maps));
+        for (const file of files.sort()) {
+            const bytes = fs.readFileSync(join(out, file));
+            if (!bytes.length) return { state: 'invalid', reason: 'empty-file', file: join(out, file) };
+            hash.update(file).update(sha256(bytes));
+        }
+        return { digest: hash.digest('hex') };
+    } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { state: 'missing', reason: 'missing-file', file: error.path };
+        if (error instanceof SyntaxError || error instanceof URIError) return { state: 'invalid', reason: 'invalid-map' };
+        throw error;
+    }
+}
+
+function stampPath(root) {
+    return join(homedir(), '.cocos-cli', 'engine', sha256(root) + '.json');
+}
+
+// Read-only. Only a successful compile or a verified legacy stamp can establish trust.
+function inspectBuild(root, out, config, previous, stats, editorOnly = false) {
+    if (!previous?.inputs || Array.isArray(previous.inputs) || typeof previous.inputs !== 'object' || !previous.config || !previous.outputs) {
+        return { state: 'unverified', reason: 'no-build-record' };
+    }
+    const record = readCache(join(out, '.incremental.json'));
+    if (!record) return { state: 'unverified', reason: 'no-compiler-record' };
+    const useEditor = editorOnly && !!previous.editor;
+    const current = snapshot(root, out, record, previous, stats, useEditor);
+    if (!current) return { state: 'unverified', reason: 'incomplete-evidence' };
+    if (previous.config !== config) return { state: 'rebuild', reason: 'configuration-changed', current };
+    if (Object.keys(current.inputs).some(name => typeof previous.inputs[name] !== 'string')) {
+        return { state: 'unverified', reason: 'incomplete-evidence', current };
+    }
+    const expected = useEditor ? previous.editor : previous.outputs;
+    if (expected !== (previous.projectMaps ? current.outputs : current.legacy)) {
+        return { state: 'unverified', reason: 'outputs-changed', current };
+    }
+    if (current.changed) {
+        return { state: current.needsRebuild ? 'rebuild' : 'incremental', reason: 'inputs-changed', current };
+    }
+    return { state: 'reusable', reason: 'matched', current };
+}
+
+async function inspect(root, out, version, settings, force, editorOnly) {
     const app = join(process.resourcesPath, 'app.asar');
     if (readJson(join(app, 'package.json')).version !== version || readJson(join(root, 'package.json')).version !== version) {
         throw new Error(`Creator 和引擎必须同时为 ${version}`);
     }
-    const compiler = require(join(app, 'builtin/engine/static/engine-compiler/dist/index.js'));
-    // Creator reads the selected Spine version and generates both import maps through this profile.
-    global.Editor = { Project: {}, Profile: { getProject: () => settings } };
     const quick = createRequire(join(app, 'package.json')).resolve('@editor/quick-compiler');
     const requireQuick = createRequire(quick);
     const glob = requireQuick('globby');
     const { StatsQuery } = requireQuick('@cocos/ccbuild');
+    const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
+    const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
+    const config = digest(configFiles, [settings, entries.sort()]);
+    const stats = await StatsQuery.create(root);
+    const previous = force ? null : readCache(stampPath(root));
+    return { config, stats, previous, ...inspectBuild(root, out, config, previous, stats, editorOnly) };
+}
+
+async function compile(root, out, version, settings, force) {
     for (const dir of [join(root, 'bin'), join(root, 'bin/.cache'), out]) {
         if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`不能清理链接目录 ${dir}`);
     }
     fs.mkdirSync(join(root, 'bin/.cache'), { recursive: true });
     const release = await lockfile.lock(root, { lockfilePath: join(root, 'bin/.cache/cli-compile.lock'), stale: 120000 });
     try {
-        const cache = join(homedir(), '.cocos-cli', 'engine');
-        fs.mkdirSync(cache, { recursive: true });
-        const stamp = join(cache, sha256(root) + '.json');
-        const incremental = join(out, '.incremental.json');
-        const configFiles = ['cc.config.json', 'editor/engine-features/render-config.json', 'tsconfig.json'].map(file => join(root, file));
-        const entries = await glob(readJson(configFiles[0]).includes, { cwd: root });
-        const config = digest(configFiles, [settings, entries.sort()]);
-        const stats = await StatsQuery.create(root);
-        const previous = force ? null : readCache(stamp);
-        const current = typeof previous?.inputs === 'object' && previous.inputs && snapshot(root, out, readCache(incremental), previous, stats);
-        const intact = current && previous.config === config &&
-            previous.outputs === (previous.projectMaps ? current.outputs : current.legacy);
-        function save({ inputs, bundles, outputs }) {
-            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs, projectMaps: true }));
+        const { config, stats, previous, current, state } = await inspect(root, out, version, settings, force, false);
+        const stamp = stampPath(root);
+        fs.mkdirSync(dirname(stamp), { recursive: true });
+        function save({ inputs, bundles, outputs, editor }) {
+            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs, editor, projectMaps: true }));
         }
-        if (intact && !current.changed) {
-            if (!previous.projectMaps || Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
+        if (state === 'reusable') {
+            if (!previous.editor || !previous.projectMaps || Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
                 save(current);
             }
             console.log(`${version} 引擎输入和产物未变化，跳过编译。`);
             return;
         }
+        const app = join(process.resourcesPath, 'app.asar');
+        const compiler = require(join(app, 'builtin/engine/static/engine-compiler/dist/index.js'));
+        global.Editor = { Project: {}, Profile: { getProject: () => settings } };
         fs.rmSync(stamp, { force: true });
         // QuickCompiler tracks mtimes. Only reuse its transform cache for edits it can see.
         // Missing VERSION tells Creator itself to invalidate the cache before rebuilding.
-        if (!intact || current.needsRebuild) fs.rmSync(join(out, 'VERSION'), { force: true });
+        if (state !== 'incremental') fs.rmSync(join(out, 'VERSION'), { force: true });
         await compiler.compileEngine(root, true, { isNativeScene: false });
-        const result = snapshot(root, out, readJson(incremental), null, stats);
+        const result = snapshot(root, out, readJson(join(out, '.incremental.json')), null, stats);
         if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
         save(result);
     } finally {
@@ -202,11 +282,31 @@ async function compile(root, out, version, settings, force) {
     }
 }
 
-module.exports = { snapshot };
+function checkProjectUnits(build, features) {
+    const { state, reason, config, current, stats } = build;
+    const inputsDigest = current && sha256(stringify([config, current.inputs]));
+    if (state === 'reusable') {
+        if (!current.editorUnits || !features.every(id => stats.hasFeature(id))) {
+            return { state: 'unverified', reason: 'unknown-entry-units', inputsDigest };
+        }
+        if (stringify(current.editorUnits) !== stringify(stats.getUnitsOfFeatures(features))) {
+            return { state: 'unverified', reason: 'project-entry-mismatch', inputsDigest };
+        }
+    }
+    return { state, reason, inputsDigest };
+}
+
+module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits };
 
 if (require.main === module) {
-    const [root, out, version, settings, flag] = process.argv.slice(2);
-    compile(root, out, version, JSON.parse(settings), flag === '--force').catch((error) => {
+    const [root, out, version, settings, flag, features] = process.argv.slice(2);
+    const check = flag === '--check-editor' || flag === '--check';
+    if (!check && flag !== '--compile' && flag !== '--force') throw new Error('未知引擎操作');
+    const task = check
+        ? inspect(root, out, version, JSON.parse(settings), false, flag === '--check-editor')
+            .then(build => process.stdout.write(JSON.stringify(checkProjectUnits(build, JSON.parse(features)))))
+        : compile(root, out, version, JSON.parse(settings), flag === '--force');
+    task.catch((error) => {
         console.error(error);
         process.exitCode = 1;
     });
