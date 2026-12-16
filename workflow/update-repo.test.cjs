@@ -17,6 +17,7 @@ test('ensure resumes missing checkouts and unfinished engine install without res
     const git = (...args) => execFileSync('git', args, { cwd: repo });
     fs.mkdirSync(path.join(repo, 'editor/exports'), { recursive: true });
     fs.writeFileSync(path.join(repo, 'editor/exports/main.ts'), 'original');
+    fs.writeFileSync(path.join(repo, 'CMakeLists.txt'), 'fixture');
     git('init', '-q');
     git('add', '.');
     git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
@@ -41,6 +42,8 @@ test('ensure resumes missing checkouts and unfinished engine install without res
     await ensureDependencies(updater);
     assert.equal(install.mock.callCount(), 2);
     assert.equal(fs.readFileSync(edited, 'utf8'), 'local');
+    fs.unlinkSync(path.join(external, 'CMakeLists.txt'));
+    await assert.rejects(ensureDependencies(updater), /CMakeLists.txt/);
     await assert.rejects(updater.cloneRepository('unknown', { repo, dist: root }, { missingOnly: true }), /保留原目录/);
 });
 
@@ -62,4 +65,21 @@ test('init clones branch and tag dependencies under a path with spaces and shell
         assert.equal(await downloader.cloneRepository(ref, { repo, dist, ...selection }), true);
         assert.equal(git(dist, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', ref));
     }
+});
+
+test('interrupted nested checkout cannot inherit a parent HEAD or be reset', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '中断-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', args, { cwd: root });
+    git('init', '-q');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'root');
+    const updater = new UpdateRepo();
+    const dist = path.join(root, 'external');
+    const clone = () => updater.cloneRepository('external', { repo: root, dist }, { missingOnly: true });
+    fs.mkdirSync(path.join(dist, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(dist, 'local'), 'keep');
+    await assert.rejects(clone(), /有效提交/);
+    git('init', '-q', dist);
+    await assert.rejects(clone(), /有效提交/);
+    assert.equal(fs.readFileSync(path.join(dist, 'local'), 'utf8'), 'keep');
 });

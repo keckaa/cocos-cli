@@ -7,6 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+const nodeAdapters = require('../packages/cc-module/node-adapters');
+
 const REQUIRED_ENGINE_VERSION = '3.8.8';
 
 class ResolveEngineError extends Error {
@@ -132,6 +134,17 @@ function creatorSelection(homeDir, root) {
     }
 }
 
+function assertNodeAdapters(root, selected) {
+    for (const file of Object.values(nodeAdapters(root))) {
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.size) continue;
+        const hint = selected.matches === false || selected.error
+            ? `Creator 当前设置: ${selected.path ?? selected.error}。确认需要改用 Creator 所选的兼容引擎后，请在 cocos-cli 目录执行 npm run resolve-engine。`
+            : '请在 Creator 中选择带 Node 适配器的 3.8.8 引擎。已有 CLI 配置时请确认是否需要同步修改 config.local.json。';
+        throw new ResolveEngineError(`引擎缺少有效的 Node 适配器: ${file}。未修改 CLI 引擎配置。${hint}`);
+    }
+}
+
 async function resolveAndWrite(homeDir, workspace, options = {}) {
     const configPath = path.join(workspace, 'config.local.json');
     let config = {};
@@ -144,19 +157,31 @@ async function resolveAndWrite(homeDir, workspace, options = {}) {
     }
     // An automatic update must not replace a developer's CLI selection.
     let selected;
-    if (options.preserveConfigured && typeof config.engine === 'string' && config.engine.trim()) {
+    const keep = options.preserveConfigured && typeof config.engine === 'string' && config.engine.trim();
+    const save = () => fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
+    if (keep) {
         const configured = assertEngineVersion(path.resolve(workspace, config.engine));
         selected = creatorSelection(homeDir, fs.realpathSync(configured));
         if (!selected.matches) {
+            assertNodeAdapters(configured, selected);
             console.warn(`保留 CLI 引擎 ${configured}，跳过拉取。Creator 设置: ${selected.path ?? selected.error}`);
             return config.engine;
         }
     } else {
         selected = javascriptSelection(homeDir);
         config.engine = toConfigPath(assertEngineVersion(selected.path));
-        if (!options.checkOnly) fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
+        // Manual resolve-engine intentionally records the selection before pulling.
+        if (!options.preserveConfigured && !options.checkOnly) save();
     }
-    if (!selected.builtin) await pullEngineIfRepository(selected.path, options.pullGit);
+    const update = !selected.builtin && await pullEngineIfRepository(selected.path, options.pullGit);
+    if (options.preserveConfigured) {
+        // A fast-forward can supply missing adapters. Check the resulting checkout before saving.
+        if (!options.checkOnly || !update?.pending) {
+            if (!selected.builtin && !options.checkOnly) assertEngineVersion(selected.path);
+            assertNodeAdapters(selected.path, selected);
+        }
+        if (!keep && !options.checkOnly) save();
+    }
     return config.engine;
 }
 
@@ -170,6 +195,7 @@ async function checkEngineUpdate(homeDir, workspace) {
         preserveConfigured: true, checkOnly: true,
         pullGit: async enginePath => {
             fetched = await pullGitRepository(enginePath, { checkOnly: true });
+            return fetched;
         },
     });
     return fetched;
@@ -181,13 +207,13 @@ async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}
     const caches = ['bin/.cache/dev', 'bin/.cache/logs'];
     console.log(`>> ${checkOnly ? '预检' : '更新'}引擎（仅快进）: ${root}`);
     if (!fetched) git('fetch');
-    let target;
+    let target, head;
     const update = () => {
         target = git('rev-parse', '--verify', '@{upstream}^{commit}');
         if (fetched && (fetched.root !== root || fetched.target !== target)) {
             throw new ResolveEngineError('引擎更新目标已改变，请重新执行更新。');
         }
-        const head = git('rev-parse', 'HEAD');
+        head = git('rev-parse', 'HEAD');
         if (head === target) return;
         if (checkOnly && git('merge-base', 'HEAD', target) !== head) {
             throw new ResolveEngineError(`引擎无法快进，请先检查本地分支: ${root}`);
@@ -243,7 +269,7 @@ async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}
     };
     if (checkOnly) {
         update();
-        return { root, target };
+        return { root, target, pending: head !== target };
     }
     const { withCompileLock } = require(fs.existsSync(path.join(__dirname, '../src/core/engine/compile-worker.js'))
         ? '../src/core/engine/compile-worker' : '../dist/core/engine/compile-worker');

@@ -12,15 +12,26 @@ async function ensureDependencies(updater = new UpdateRepo()) {
         }
     }
     const root = repos.engine.dist;
-    if (!fs.existsSync(path.join(root, 'editor/exports'))) {
+    const hasFile = file => {
+        const stat = fs.statSync(file, { throwIfNoEntry: false });
+        return stat?.isFile() && stat.size > 0;
+    };
+    if (!hasFile(path.join(repos.external.dist, 'CMakeLists.txt'))) {
+        throw new Error(`构建依赖缺少 CMakeLists.txt，请检查 ${repos.external.dist}`);
+    }
+    const exportsDir = path.join(root, 'editor/exports');
+    if (!fs.existsSync(exportsDir) || !fs.readdirSync(exportsDir).length) {
         throw new Error(`构建引擎缺少 editor/exports，请检查 ${root}`);
     }
     // build-cc-module consumes both declarations. The pack tool is the last
     // step of the build engine's postinstall.
     const outputs = ['bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts',
         'scripts/native-pack-tool/dist/index.js'];
-    if (outputs.some(file => !fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.size)) {
+    const missing = () => outputs.find(file => !hasFile(path.join(root, file)));
+    if (missing()) {
         await utils.runCommand('npm run install:engine');
+        const file = missing();
+        if (file) throw new Error(`构建依赖安装后仍缺少 ${path.join(root, file)}`);
     }
 }
 

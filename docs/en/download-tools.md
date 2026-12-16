@@ -26,7 +26,7 @@ node workflow/download-tools.js
   - Automatically detect platform and download corresponding tools
   - Display download progress and file size
   - Automatically handle redirects
-  - Intelligently skip existing tools
+  - Reuse tools after checking their entry files
   - Automatically clean temporary files
   - Detailed error information and statistics
 
@@ -91,11 +91,12 @@ static/tools/
 
 ## Notes
 
-1. **Network Requirements**: Need access to `ftp.cocos.org`
+1. **Network Requirements**: Need access to `download.cocos.com`
 2. **Disk Space**: Ensure sufficient disk space (approximately 2-3GB)
 3. **Permissions**: Need write permissions to `static/tools` directory
-4. **Repeated Runs**: Script will skip existing tools to avoid duplicate downloads
-5. **Temporary Files**: Downloaded zip files are first saved in `.temp` directory, automatically deleted after extraction
+4. Repeat runs check entry files and the URL in `static/tools/manifest.json`. Legacy installations with complete entries are adopted. Missing or empty entries trigger a download. This check does not hash every file.
+5. Downloads use `.temp`. Extraction and entry checks finish before replacement. On failure the previous tool remains available. A retry restores it if interrupted between directory renames.
+6. Local installs report individual failures and allow retries. CI sets `COCOS_STRICT_TOOL_DOWNLOADS=true` to fail the job on any failed tool.
 
 ## Troubleshooting
 
@@ -130,4 +131,4 @@ static/tools/
 
 ## Update Tools
 
-To update tool versions, modify the URL addresses in `static/tools/config.js`, then re-run the download script.
+To update tool versions, modify the URL addresses in `workflow/download-tools.js`, then re-run the download script.

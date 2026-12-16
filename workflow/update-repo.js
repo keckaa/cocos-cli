@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, spawnSync } = require('child_process');
 const { runCommand } = require('./utils');
 
 /**
@@ -160,7 +160,15 @@ class UpdateRepo {
 
         // 如果目标目录已存在，尝试更新而不是删除
         if (missingOnly) {
-            if (this.isGitRepository(targetDir)) return true;
+            if (this.isGitRepository(targetDir)) {
+                // Explicit git-dir prevents an incomplete nested clone from matching its parent.
+                const result = spawnSync('git', ['--git-dir=.git', 'rev-parse', '--verify', 'HEAD^{commit}'],
+                    { cwd: targetDir, stdio: 'ignore' });
+                if (result.status !== 0) {
+                    throw new Error(`构建依赖无法确认有效提交，保留原目录，请检查或移走后重试: ${targetDir}`);
+                }
+                return true;
+            }
             if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
                 throw new Error(`构建依赖目录不是 Git 仓库，保留原目录: ${targetDir}`);
             }
@@ -180,6 +188,9 @@ class UpdateRepo {
             fs.mkdirSync(parentDir, { recursive: true });
         }
 
+        // Publish a new checkout only once Git has finished writing its worktree.
+        const staging = missingOnly && !fs.existsSync(targetDir)
+            ? fs.mkdtempSync(path.join(parentDir, '.clone-')) : undefined;
         try {
             // 克隆仓库
             console.log(`开始克隆仓库: ${key}`);
@@ -188,11 +199,13 @@ class UpdateRepo {
             if (branch) args.push('-b', branch);
             else if (tag) args.push('-b', tag, '--depth', '1');
             // 用户目录可能含空格或 shell 元字符，Git 直接接收完整的路径参数。
-            await runCommand('git', [...args, '--', repo, targetDir], { shell: false });
+            await runCommand('git', [...args, '--', repo, staging || targetDir], { shell: false });
+            if (staging) fs.renameSync(staging, targetDir);
 
             console.log(`仓库 ${key} 克隆完成`);
             return true;
         } catch (error) {
+            if (staging) fs.rmSync(staging, { recursive: true, force: true });
             console.error(`克隆仓库 ${key} 失败:`, error.message);
             return false;
         }

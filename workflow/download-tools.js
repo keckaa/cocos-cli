@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const http = require('http');
-const { execSync } = require('child_process');
+const { execFile, execSync } = require('child_process');
+const runFile = require('node:util').promisify(execFile);
+const { pipeline } = require('node:stream/promises');
 
 // 工具配置
 const tools = {
@@ -10,57 +12,69 @@ const tools = {
         {
             url: 'http://download.cocos.com/CocosSDK/tools/unzip.exe',
             dist: 'unzip.exe',
+            entries: ['unzip.exe'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_win32_20251028.zip',
             dist: 'PVRTexTool_win32',
+            entries: ['PVRTexToolCLI.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/mali_win32.zip',
             dist: 'mali_win32',
+            entries: ['etcpack.exe', 'convert.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/libwebp_win32.zip',
             dist: 'libwebp_win32',
+            entries: ['bin/cwebp.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/openSSLWin64.zip',
             dist: 'openSSLWin64',
+            entries: ['bin/openssl.exe'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/Python27-win32.zip',
             dist: 'Python27-win32',
+            entries: ['Python27/python.exe'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-win32-5.2.0-250220.zip',
             dist: 'astc-encoder',
+            entries: ['astcenc.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-win32-202404.zip',
             dist: 'xiaomi-pack-tools',
+            entries: ['package.json', 'node_modules/quickgame-cli/bin/index.js'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-win32-230525.zip',
             dist: 'lightmap-tools',
+            entries: ['LightFX.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_win32_221025.zip',
             dist: 'LightFX',
+            entries: ['uvunwrap.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmft_win32_x64-20230323.zip',
             dist: 'cmft',
+            entries: ['cmftRelease64.exe'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-windows-x86_64.zip',
             dist: 'cmake',
+            entries: ['bin/cmake.exe'],
             essential: true,
         },
         // 注意：windows-process-tree 的 URL 可能已失效，暂时注释
@@ -73,64 +87,77 @@ const tools = {
         {
             url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_darwin_20251028.zip',
             dist: 'PVRTexTool_darwin',
+            entries: ['PVRTexToolCLI'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/mali_darwin.zip',
             dist: 'mali_darwin',
+            entries: ['etcpack', 'convert'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/libwebp-1.4.0-mac-universal.zip',
             dist: 'libwebp_darwin',
+            entries: ['bin/cwebp'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/astcenc/astcenc-darwin-5.2.0-250220.zip',
             dist: 'astc-encoder',
+            entries: ['astcenc'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/xiaomi-pack-tools-darwin-202404.zip',
             dist: 'xiaomi-pack-tools',
+            entries: ['package.json', 'node_modules/quickgame-cli/bin/index.js'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/lightmap-tools-darwin-20241217.zip',
             dist: 'lightmap-tools',
+            entries: ['LightFX'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/uvunwrap_darwin_20241217.zip',
             dist: 'LightFX',
+            entries: ['uvunwrap'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmft-darwin-20231124.zip',
             dist: 'cmft',
+            entries: ['cmftRelease64'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/cmake-4.4.2-macos-universal.zip',
             dist: 'cmake',
+            entries: ['bin/cmake'],
             essential: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/process-info-20231116-darwin.zip',
-            dist: 'process-info'
+            dist: 'process-info',
+            entries: ['mac_arm.node', 'mac_x64.node'],
         }
     ],
     common: [
         {
             url: 'http://download.cocos.com/CocosSDK/tools/quickgame-toolkit.zip',
             dist: 'quickgame-toolkit',
+            entries: ['package.json', 'lib/bin/index.js'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/huawei-rpk-tools.zip',
             dist: 'huawei-rpk-tools',
+            entries: ['index.js', 'package.json'],
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
             dist: 'keystore',
+            entries: ['debug.keystore'],
         }
     ]
 };
@@ -150,8 +177,7 @@ class ToolDownloader {
             console.log('🚀 正在以最小依赖模式 (minimal) 运行，仅下载测试必需工具...');
         }
 
-        // 加载已存在的 manifest（如果存在）
-        this.manifest = this.loadManifestLocalFile();
+        this.manifest = {};
         this.manifestDirty = false;
     }
 
@@ -168,7 +194,9 @@ class ToolDownloader {
         if (fs.existsSync(this.manifestPath)) {
             try {
                 const data = fs.readFileSync(this.manifestPath, 'utf-8');
-                return JSON.parse(data);
+                const manifest = JSON.parse(data);
+                if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('格式无效');
+                return manifest;
             } catch (error) {
                 console.warn(`⚠️  无法读取 manifest.json: ${error.message}`);
                 return {};
@@ -215,99 +243,45 @@ class ToolDownloader {
         }
     }
 
-    // 单次下载文件
-    async _downloadFileSingle(url, destPath) {
-        return new Promise((resolve, reject) => {
-            console.log(`📥 下载: ${url}`);
-
-            const protocol = url.startsWith('https:') ? https : http;
-            const file = fs.createWriteStream(destPath);
-            let downloadedSize = 0;
-            let totalSize = 0;
-
-            const request = protocol.get(url, (response) => {
-                if (response.statusCode === 200) {
-                    totalSize = parseInt(response.headers['content-length'], 10) || 0;
-
-                    response.on('data', (chunk) => {
-                        downloadedSize += chunk.length;
-                        if (totalSize > 0) {
-                            const progress = ((downloadedSize / totalSize) * 100).toFixed(1);
-                            process.stdout.write(`\r📥 下载进度: ${progress}% (${this.formatBytes(downloadedSize)}/${this.formatBytes(totalSize)})`);
-                        }
-                    });
-
-                    response.pipe(file);
-
-                    file.on('finish', () => {
-                        file.close();
-                        console.log(`\n✅ 下载完成: ${path.basename(destPath)}`);
-                        resolve();
-                    });
-                } else if (response.statusCode === 302 || response.statusCode === 301) {
-                    // 处理重定向
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    this._downloadFileSingle(response.headers.location, destPath).then(resolve).catch(reject);
-                } else if (response.statusCode === 404) {
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    reject(new Error(`文件不存在 (404): ${url}`));
-                } else {
-                    file.close();
-                    if (fs.existsSync(destPath)) {
-                        fs.unlinkSync(destPath);
-                    }
-                    reject(new Error(`HTTP ${response.statusCode}: ${response.statusMessage}`));
-                }
-            });
-
-            request.on('error', (err) => {
-                file.close();
-                if (fs.existsSync(destPath)) {
-                    fs.unlinkSync(destPath);
-                }
-                reject(err);
-            });
-
-            // 设置超时
-            request.setTimeout(120000, () => {
-                request.destroy();
-                reject(new Error('下载超时 (120秒)'));
-            });
+    async _downloadFileSingle(url, destPath, redirects = 5) {
+        console.log(`📥 下载: ${url}`);
+        const protocol = url.startsWith('https:') ? https : http;
+        const response = await new Promise((resolve, reject) => {
+            const request = protocol.get(url, resolve);
+            request.on('error', reject);
+            request.setTimeout(120000, () => request.destroy(new Error('下载超时 (120秒)')));
         });
+        if (response.statusCode !== 200) {
+            response.resume();
+            const location = response.headers.location;
+            if ([301, 302, 303, 307, 308].includes(response.statusCode) && location && redirects > 0) {
+                return this._downloadFileSingle(new URL(location, url).href, destPath, redirects - 1);
+            }
+            throw new Error(`HTTP ${response.statusCode}: ${url}`);
+        }
+        const total = Number(response.headers['content-length']);
+        let received = 0;
+        response.on('data', chunk => {
+            received += chunk.length;
+            if (total > 0) {
+                const progress = (received / total * 100).toFixed(1);
+                process.stdout.write(`\r📥 下载进度: ${progress}% (${this.formatBytes(received)}/${this.formatBytes(total)})`);
+            }
+        });
+        // Wait for both ends, including premature response close and disk write errors.
+        await pipeline(response, fs.createWriteStream(destPath));
+        if (!received || (total && received !== total)) throw new Error(`下载不完整: ${url}`);
+        console.log(`\n✅ 下载完成: ${path.basename(destPath)}`);
     }
 
-    // 解压文件
-    async extractFile(zipPath, extractDir, cleanup = false) {
+    async extractFile(zipPath, extractDir) {
         console.log(`📦 解压: ${path.basename(zipPath)}`);
-
-        try {
-            if (cleanup && fs.existsSync(extractDir)) {
-                fs.rmSync(extractDir, { recursive: true, force: true });
-                console.log(`🧹 清理旧目录: ${path.relative(this.projectRoot, extractDir)}`);
-            }
-            let command , options = {};
-            if (this.platform === 'win32') {
-                // Windows 使用 PowerShell 的 Expand-Archive
-                command = `powershell -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force"`;
-            } else {
-                // macOS/Linux 使用 unzip
-                command = `unzip -o '${zipPath}' -d '${extractDir}'`;
-                // 增加缓冲区大小
-                options = {
-                    maxBuffer: 1024 * 1024 * 50 // 增加到 50MB，防止解压失败
-                };
-            }
-
-            execSync(command, { stdio: 'pipe', ...options });
-            console.log(`✅ 解压完成: ${path.basename(zipPath)}`);
-        } catch (error) {
-            throw new Error(`解压失败: ${error.message}`);
+        if (this.platform === 'win32') {
+            await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+                'Expand-Archive -LiteralPath $env:COCOS_ZIP -DestinationPath $env:COCOS_OUT -Force -ErrorAction Stop'],
+                { env: { ...process.env, COCOS_ZIP: zipPath, COCOS_OUT: extractDir } });
+        } else {
+            await runFile('unzip', ['-qo', zipPath, '-d', extractDir]);
         }
     }
 
@@ -359,66 +333,64 @@ class ToolDownloader {
         }
     }
 
-    // 主处理函数
+    missingEntry(tool, dir) {
+        return tool.entries.find(name => {
+            const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+            return !stat?.isFile() || !stat.size;
+        });
+    }
+
     async processTool(tool, index, total) {
-        const progress = `[${index + 1}/${total}]`;
-        console.log(`\n${progress} 处理: ${tool.dist}`);
-
+        console.log(`\n[${index + 1}/${total}] 处理: ${tool.dist}`);
+        const target = path.join(this.toolsDir, tool.dist);
+        const backup = path.join(this.toolsDir, '.' + tool.dist + '.previous');
+        const staging = path.join(this.toolsDir, '.' + tool.dist + '.installing');
+        const archive = path.join(this.tempDir, path.basename(tool.url));
         try {
-            // 生成文件路径
-            const fileName = path.basename(tool.url);
-            const tempFilePath = path.join(this.tempDir, fileName);
-            const targetDir = path.join(this.toolsDir, tool.dist);
-
-            // 目录已存在时：无记录（老用户首次）或 url 未变化，则跳过；url 变化则重新下载
-            if (fs.existsSync(targetDir)) {
-                const existing = this.manifest[tool.dist];
-                if (!existing || existing.url === tool.url) {
-                    if (!existing) {
-                        // 老用户首次升级：以当前 url 建立基线，不重新下载
-                        this.recordTool(tool);
-                    }
-                    console.log(`⏭️  跳过 ${tool.dist} (未变化)`);
-                    return { success: true, skipped: true };
+            // A previous process may have exited between the two directory renames.
+            if (fs.existsSync(backup)) {
+                if (!fs.existsSync(target)) {
+                    fs.renameSync(backup, target);
+                } else if (!this.missingEntry(tool, target)) {
+                    fs.rmSync(backup, { recursive: true });
+                } else {
+                    throw new Error(`工具目录不完整，已保留上次备份，请检查 ${backup}`);
                 }
             }
+            fs.rmSync(staging, { recursive: true, force: true });
+            const existing = this.manifest[tool.dist];
+            if ((!existing || existing.url === tool.url) && !this.missingEntry(tool, target)) {
+                if (!existing) this.recordTool(tool);
+                console.log(`⏭️  跳过 ${tool.dist} (未变化)`);
+                return { success: true, skipped: true };
+            }
 
-            // 下载
-            await this.downloadFile(tool.url, tempFilePath);
-
-            // 创建目标目录
-            this.ensureDir(targetDir);
-
-            // 判断是否需要解压
-            if (this.isArchiveFile(tempFilePath)) {
-                // 解压文件
-                await this.extractFile(tempFilePath, targetDir, true);
+            await this.downloadFile(tool.url, archive);
+            fs.mkdirSync(staging);
+            if (this.isArchiveFile(archive)) {
+                await this.extractFile(archive, staging);
             } else {
-                // 直接复制文件
-                await this.copyFile(tempFilePath, targetDir);
+                await this.copyFile(archive, staging);
             }
+            const missing = this.missingEntry(tool, staging);
+            if (missing) throw new Error(`工具缺少有效文件: ${missing}`);
+            if (this.platform === 'darwin') await runFile('chmod', ['-R', '+x', staging]);
 
-            // 清理临时文件
-            fs.unlinkSync(tempFilePath);
-
-            // macOS 下修复权限
-            if (this.platform === 'darwin') {
-                try {
-                    const { execSync } = require('child_process');
-                    execSync(`chmod -R +x "${targetDir}"`, { stdio: 'pipe' });
-                    console.log(`🔑 已修复权限: ${tool.dist}`);
-                } catch (err) {
-                    console.warn(`⚠️ 权限修复失败: ${err.message}`);
-                }
+            if (fs.existsSync(target)) fs.renameSync(target, backup);
+            try {
+                fs.renameSync(staging, target);
+            } catch (error) {
+                if (fs.existsSync(backup)) fs.renameSync(backup, target);
+                throw error;
             }
-
-            console.log(`✅ ${tool.dist} 处理完成`);
             this.recordTool(tool);
+            if (fs.existsSync(backup)) fs.rmSync(backup, { recursive: true });
+            console.log(`✅ ${tool.dist} 处理完成`);
 
             // 在 CI 环境下打印目录结构，方便调试
             if (process.env.GITHUB_ACTIONS) {
                 try {
-                    const files = fs.readdirSync(targetDir);
+                    const files = fs.readdirSync(target);
                     console.log(`🔎 [${tool.dist}] 目录内容: ${files.join(', ')}`);
                 } catch {}
             }
@@ -428,6 +400,13 @@ class ToolDownloader {
         } catch (error) {
             console.error(`❌ ${tool.dist} 处理失败:`, error.message);
             return { success: false, error: error.message };
+        } finally {
+            try {
+                fs.rmSync(archive, { force: true });
+                fs.rmSync(staging, { recursive: true, force: true });
+            } catch (error) {
+                console.warn(`清理工具临时文件失败: ${error.message}`);
+            }
         }
     }
 
@@ -450,17 +429,31 @@ class ToolDownloader {
 
     // 主函数
     async run() {
+        // postinstall and manual downloads share the staging directories and manifest.
+        const release = await require('proper-lockfile').lock(this.projectRoot, {
+            lockfilePath: path.join(this.projectRoot, '.download-tools.lock'), stale: 120000,
+        });
+        try {
+            await this.downloadTools();
+        } finally {
+            await release();
+        }
+    }
+
+    async downloadTools() {
         console.log(`🖥️  当前平台: ${this.platform}`);
 
         // 检查解压工具
         if (!this.checkExtractTools()) {
             console.error('❌ 缺少解压工具，请安装 unzip (macOS/Linux) 或确保 PowerShell 可用 (Windows)');
-            process.exit(1);
+            throw new Error('缺少解压工具');
         }
 
         // 创建目录
         this.ensureDir(this.tempDir);
         this.ensureDir(this.toolsDir);
+        this.manifest = this.loadManifestLocalFile();
+        this.manifestDirty = false;
 
         // 获取工具列表
         const platformTools = tools[this.platform] || [];
