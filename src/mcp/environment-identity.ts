@@ -37,8 +37,11 @@ export function engineSourceDigest(engineRoot: string): string {
                 if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target)) throw new Error('Engine identity refuses a linked path outside its root');
                 const bytes = Buffer.from(`symlink:${readlinkSync(file)}`);
                 files.push({ path: pathname, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-            } else if (stat.isDirectory()) visit(file);
-            else if (stat.isFile()) {
+            } else if (stat.isDirectory()) {
+                // Gradle writes project caches beside real build scripts and gradle/wrapper inputs.
+                if (name === '.gradle' && pathname.startsWith('templates/')) continue;
+                visit(file);
+            } else if (stat.isFile()) {
                 const bytes = readFileSync(file);
                 files.push({ path: pathname, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
             } else throw new Error('Engine identity contains a non-regular input');

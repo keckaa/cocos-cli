@@ -14,6 +14,18 @@ describe('external snapshot applied environment identity', () => {
         const original = engineSourceDigest(root); put('bin/cache.js', 'derived'); put('editor/temp/scratch', 'derived'); put('tests/fixture.ts', 'fixture');
         expect(engineSourceDigest(root)).toBe(original); put('cocos/asset.ts', 'new bytes'); expect(engineSourceDigest(root)).not.toBe(original);
     });
+    it('ignores only Gradle project caches in engine templates, keeping scripts and wrappers bound', () => {
+        const original = engineSourceDigest(root);
+        put('templates/android/build/.gradle/8.11.1/fileChanges/last-build.bin', 'cache');
+        put('templates/xr-meta/template/app/.gradle/buildOutputCleanup/cache.properties', 'cache');
+        expect(engineSourceDigest(root)).toBe(original);
+        for (const file of ['templates/android/build/build.gradle', 'templates/android/build/gradle/wrapper/gradle-wrapper.properties',
+            'templates/android/gradle.properties', 'cocos/.gradle/input.ts']) {
+            const before = engineSourceDigest(root);
+            put(file, 'source');
+            expect(engineSourceDigest(root)).not.toBe(before);
+        }
+    });
     it('uses versioned editor-meta source when available and retains the physical path proof', () => {
         put('editor/assets/icon.png.meta', '{"uuid":"original"}');
         const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
