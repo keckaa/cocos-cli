@@ -300,15 +300,11 @@ function preparation(build, out, editorOnly, features, migrate = false) {
     if (project.state === 'reusable') return { ...project, action: 'reuse' };
     if (project.state === 'unverified') {
         if (!fs.existsSync(out) || !fs.readdirSync(out).length) return { action: 'rebuild' };
-        // A corrupt stamp also reports no-build-record. Only an absent file is eligible.
-        if (migrate && project.reason === 'no-build-record' && !fs.lstatSync(stampPath(build.root), { throwIfNoEntry: false })) {
-            const record = readCache(join(out, '.incremental.json'));
-            // Old Git checkouts can contain absolute paths from another machine.
-            // Recognize the two Creator targets, but never trust their bytes as current.
-            if (Array.isArray(record?.targets) && record.targets.length === 2 &&
-                record.targets.every(target => target?.files) && fs.existsSync(join(out, 'VERSION'))) {
-                return { action: 'rebuild', migrate: true };
-            }
+        // Only an explicit install may replace an unverified Creator cache.
+        // Project incompatibility alone can never authorize a rebuild.
+        if (migrate && build.state === 'unverified' && features.every(id => build.stats.hasFeature(id)) &&
+            ['editor', 'preview', '.incremental.json'].some(name => fs.existsSync(join(out, name)))) {
+            return { action: 'rebuild', migrate: true };
         }
         return project;
     }
@@ -348,17 +344,32 @@ function verifyInputs(before, after, result) {
     }
 }
 
-// Move the entire cache on the same volume. Keep the original for local debugging.
-async function migrateBuild(root, out, rebuild) {
-    const backup = fs.mkdtempSync(join(dirname(root), '.cocos-cli-backup-'));
+// The stamp is replaced atomically only after both targets pass verification.
+// Keep one previous unverified cache per engine, on the same volume.
+async function installBuild(root, out, decision, rebuild) {
+    const backup = join(dirname(root), '.cocos-cli-backup-' + sha256(root));
+    const pending = join(backup, 'pending');
     const original = join(backup, 'dev');
-    try {
-        fs.renameSync(out, original);
-    } catch (error) {
-        fs.rmdirSync(backup);
-        throw error;
+    const exists = fs.existsSync(out);
+    if (fs.lstatSync(backup, { throwIfNoEntry: false })?.isSymbolicLink() ||
+        fs.lstatSync(pending, { throwIfNoEntry: false })) {
+        throw new Error(`请先检查引擎备份目录 ${backup}，未覆盖原文件`);
     }
-    console.error(`首次建立引擎编译记录，旧产物已备份到 ${original}`);
+    if (exists) {
+        fs.mkdirSync(backup, { recursive: true });
+        if (decision.action === 'incremental') {
+            // QuickCompiler must see the original files and timestamps.
+            try {
+                fs.cpSync(out, pending, { recursive: true, preserveTimestamps: true,
+                    verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
+            } catch (error) {
+                fs.rmSync(pending, { recursive: true, force: true });
+                throw error;
+            }
+        } else {
+            fs.renameSync(out, pending);
+        }
+    }
     let verified = false;
     try {
         const result = await rebuild();
@@ -366,16 +377,22 @@ async function migrateBuild(root, out, rebuild) {
         return result;
     } finally {
         if (!verified) {
-            if (fs.existsSync(out)) fs.renameSync(out, join(backup, 'failed'));
-            fs.renameSync(original, out);
-            console.error('首次编译未通过，已恢复原引擎产物。');
+            fs.rmSync(out, { recursive: true, force: true });
+            if (exists) fs.renameSync(pending, out);
+            console.error('引擎编译未通过，已恢复安装前的缓存状态。');
+        } else if (decision.migrate) {
+            fs.rmSync(original, { recursive: true, force: true });
+            fs.renameSync(pending, original);
+            console.error(`引擎已重建，旧产物已备份到 ${original}`);
+        } else if (exists) {
+            fs.rmSync(pending, { recursive: true });
         }
     }
 }
 
 async function compile(root, out, version, settings, mode, features, migrate) {
     const prepare = mode === '--prepare' || mode === '--prepare-editor';
-    const editorOnly = mode === '--prepare-editor';
+    const editorOnly = mode === '--prepare-editor' && !migrate;
     return withCompileLock(root, out, async () => {
         const build = await inspect(root, out, version, settings, mode === '--force', editorOnly);
         const decision = prepare ? preparation(build, out, editorOnly, features, migrate) : { action: build.state };
@@ -407,11 +424,12 @@ async function compile(root, out, version, settings, mode, features, migrate) {
         const inputs = Object.assign(Object.create(null), decision.inputs ?? current?.inputs);
         for (const file of build.entries) {
             const path = join(root, file);
-            inputs[relative(root, path).split(sep).join('/')] ??= fileHash(path);
+            inputs[relative(root, path)] ??= fileHash(path);
         }
-        // A failed recompilation must not look like a first install on the next update.
+        if (prepare && migrate) return installBuild(root, out, decision, rebuild);
+        // Manual compilation writes in place and cannot retain the previous proof.
         if (fs.existsSync(stamp)) fs.writeFileSync(stamp, 'null');
-        return decision.migrate ? migrateBuild(root, out, rebuild) : rebuild();
+        return rebuild();
 
         async function rebuild() {
             // QuickCompiler tracks mtimes. Only reuse its transform cache for edits it can see.
@@ -450,7 +468,7 @@ function checkProjectUnits(build, features) {
     return { state, reason, ...evidence };
 }
 
-module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, migrateBuild, withCompileLock, verifyInputs };
+module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, installBuild, withCompileLock, verifyInputs };
 
 if (require.main === module) {
     const [root, out, version, settings, flag, features, migrate] = process.argv.slice(2);

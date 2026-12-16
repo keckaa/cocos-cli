@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits, preparation, migrateBuild, stampPath, withCompileLock, verifyInputs } = require('../src/core/engine/compile-worker');
+const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits, preparation, installBuild, withCompileLock, verifyInputs } = require('../src/core/engine/compile-worker');
 
 const first = 'System.register("a", [], function () { return {}; });';
 const second = 'System.register("b", ["a"], function () { return {}; });';
@@ -260,31 +260,37 @@ test('prepare preserves manual builds and checks both targets before writing', t
     assert.equal(decide(true, null).action, 'rebuild');
 });
 
-test('only installation can migrate an old Creator cache with no CLI record', t => {
-    const { root, out, decide } = sharedEngine(t);
-    const install = () => decide(true, null, undefined, true);
-    assert.equal(decide(true, null).action, undefined);
-    assert.deepEqual(install(), { action: 'rebuild', migrate: true });
-    assert.equal(decide(true, undefined, undefined, true).action, 'reuse');
-    fs.writeFileSync(join(out, 'editor/loader.js'), 'local debugging');
-    assert.equal(decide(true, undefined, undefined, true).reason, 'outputs-changed');
-    const stamp = stampPath(root);
-    const original = fs.lstatSync;
-    t.mock.method(fs, 'lstatSync', (file, ...args) => file === stamp ? {} : original(file, ...args));
-    assert.equal(install().action, undefined);
-    t.mock.restoreAll();
-    fs.writeFileSync(join(out, '.incremental.json'), '{"targets":[{},{}]}');
-    assert.equal(install().action, undefined);
+test('installation repairs Creator caches without weakening ordinary preparation or project checks', t => {
+    const { out, source, decide } = sharedEngine(t);
+    const install = (stamp, features) => decide(false, stamp, features, true);
+    const repair = { action: 'rebuild', migrate: true };
+    assert.equal(install().action, 'reuse');
+    assert.equal(install(undefined, ['audio']).reason, 'project-entry-mismatch');
+    for (const stamp of [null, {}, { config: 'partial' }]) {
+        assert.equal(decide(false, stamp).action, undefined);
+        assert.deepEqual(install(stamp), repair);
+    }
+    fs.writeFileSync(join(out, 'preview/bundled/index.js'), first);
+    assert.equal(decide(false).reason, 'outputs-changed');
+    assert.deepEqual(install(), repair);
+    fs.unlinkSync(source);
+    assert.equal(decide(false).reason, 'incomplete-evidence');
+    assert.deepEqual(install(), repair);
     fs.writeFileSync(join(out, '.incremental.json'), '{');
-    assert.equal(install().action, undefined);
+    assert.equal(decide(false).reason, 'no-compiler-record');
+    assert.deepEqual(install(), repair);
     fs.unlinkSync(join(out, '.incremental.json'));
-    assert.equal(install().action, undefined);
+    assert.deepEqual(install(), repair);
+    fs.rmSync(out, { recursive: true });
+    fs.mkdirSync(out);
+    fs.writeFileSync(join(out, 'unrelated'), 'keep');
+    assert.equal(install(null).action, undefined);
 });
 
 test('migration retains the complete old cache on the engine volume', async t => {
     const { root, out } = sharedEngine(t);
     fs.writeFileSync(join(out, '.debug'), 'original');
-    const result = await migrateBuild(root, out, async () => {
+    const result = await installBuild(root, out, { action: 'rebuild', migrate: true }, async () => {
         assert.equal(fs.existsSync(out), false);
         fs.mkdirSync(out);
         fs.writeFileSync(join(out, 'VERSION'), 'new');
@@ -300,16 +306,57 @@ test('migration retains the complete old cache on the engine volume', async t =>
 test('migration restores both targets on compiler failure or a rejected project', async t => {
     const { root, out } = sharedEngine(t);
     const digest = inspectArtifacts(out, true).digest;
-    await assert.rejects(migrateBuild(root, out, async () => {
+    await assert.rejects(installBuild(root, out, { action: 'rebuild', migrate: true }, async () => {
         fs.mkdirSync(out);
         fs.writeFileSync(join(out, 'partial'), 'failed');
         throw new Error('compiler failed');
     }), /compiler failed/);
     assert.equal(inspectArtifacts(out, true).digest, digest);
     assert.equal(fs.existsSync(join(out, 'partial')), false);
-    const failed = await migrateBuild(root, out, async () => ({ state: 'unverified', reason: 'project-entry-mismatch' }));
+    const failed = await installBuild(root, out, { action: 'rebuild', migrate: true }, async () => ({ state: 'unverified', reason: 'project-entry-mismatch' }));
     assert.equal(failed.reason, 'project-entry-mismatch');
     assert.equal(inspectArtifacts(out, true).digest, digest);
+});
+
+test('keep only the last unverified cache, preserve it through incremental writes and rollback', async t => {
+    const { root, out } = sharedEngine(t);
+    const file = join(out, 'VERSION');
+    for (const value of ['old', 'new']) {
+        await installBuild(root, out, { action: 'rebuild', migrate: true }, async () => {
+            fs.mkdirSync(out);
+            fs.writeFileSync(file, value);
+            return { state: 'reusable' };
+        });
+    }
+    const parent = join(root, '..');
+    const backups = fs.readdirSync(parent).filter(name => name.startsWith('.cocos-cli-backup-'));
+    assert.equal(backups.length, 1);
+    const backup = join(parent, backups[0]);
+    const read = () => fs.readFileSync(file, 'utf8');
+    for (const state of ['unverified', 'reusable']) {
+        await installBuild(root, out, { action: 'incremental' }, async () => {
+            assert.equal(read(), 'new');
+            fs.writeFileSync(file, 'edited');
+            return { state };
+        });
+        assert.equal(read(), state === 'reusable' ? 'edited' : 'new');
+        assert.deepEqual(fs.readdirSync(backup), ['dev']);
+        assert.equal(fs.readFileSync(join(backup, 'dev/VERSION'), 'utf8'), 'old');
+    }
+    fs.mkdirSync(join(backup, 'pending'));
+    await assert.rejects(installBuild(root, out, {}, async () => assert.fail()), /备份目录/);
+    assert.equal(read(), 'edited');
+});
+
+test('failed first install leaves an empty engine ready for retry', async t => {
+    const { root, out } = sharedEngine(t);
+    fs.rmSync(out, { recursive: true });
+    await assert.rejects(installBuild(root, out, { action: 'rebuild' }, async () => {
+        fs.mkdirSync(out);
+        fs.writeFileSync(join(out, 'VERSION'), 'incomplete');
+        throw new Error('failed');
+    }), /failed/);
+    assert.equal(fs.existsSync(out), false);
 });
 
 test('prepare repairs missing or empty bundles only with matching surviving files', t => {

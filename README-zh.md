@@ -43,7 +43,7 @@
    npm link --ignore-scripts
    ```
 
-   `npm run resolve-engine` 读取本机 Cocos Creator 当前选中的 3.8.8 JavaScript 引擎，写入 `config.local.json` 的 `engine`。若该目录是 git 仓库，再执行 `git pull --ff-only`，拉取结束后命令才结束。
+   `npm run resolve-engine` 读取本机 Cocos Creator 当前选中的 3.8.8 JavaScript 引擎，写入 `config.local.json` 的 `engine`。自定义引擎使用 Git 时，命令只快进当前分支。首次迁移请用新版 CLI 更新，以保留本机缓存和日志。
 
    安装依赖不会编译引擎。使用自定义引擎时，在配置好 `config.local.json` 的 `engine` 后运行 `npm run compiler:engine`。它使用 Dashboard 登记的 Creator 3.8.8，输入和产物未变化时跳过。内置引擎直接使用已有产物。
 
@@ -51,7 +51,7 @@
 
    检查完成返回 0，调用方应读取 `state` 和 `reason`。只有 `reusable` 表示已验证可复用。`unverified` 表示证据不足（包括手动编译、旧工程待迁移或缺少 Creator），`missing` 和 `invalid` 表示所需文件缺失或异常，`incremental` 和 `rebuild` 表示检测到输入变化。配置错误等无法完成检查的情况返回非零。查询不会启动 MCP、拉取仓库、写入编译记录或执行编译。结果只描述磁盘状态，不能证明已启动进程加载了相同版本。
 
-   运行 `cocos engine-prepare --project "<工程目录>" --json` 按需准备自定义引擎，同样支持省略工程和添加 `--all`。仅在验证通过时返回 0，`action` 为 `reuse`、`incremental` 或 `rebuild`。手动准备会保留无法核实的已有产物。通过新版工程安装脚本或 Manager 首次升级时，若选中同一自定义引擎且缺少 CLI 记录文件，符合条件的旧缓存会自动备份并重建。详见[编译与加载](src/core/engine/readme.md)。
+   运行 `cocos engine-prepare --project "<工程目录>" --json` 按需准备自定义引擎，同样支持省略工程和添加 `--all`。仅在验证通过时返回 0，`action` 为 `reuse`、`incremental` 或 `rebuild`。手动准备会保留无法核实的已有产物。通过新版工程安装脚本或 Manager 安装更新时，若选中同一自定义引擎，记录缺失、损坏或产物实际变化的 Creator 缓存会自动备份并重建。详见[编译与加载](src/core/engine/readme.md)。
 
    日常 `npm run build` 复用 `npm run compile`，包含 CLI、预览、平台资源和服务清单。默认 `npm install` 已执行该构建。仅在验证或发布类型包时另行执行 `npm run generate:dts:ci`。确认需要更新 API 快照时运行 `npm run generate:dts`，审查差异后再提交。
 

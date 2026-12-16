@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 const REQUIRED_ENGINE_VERSION = '3.8.8';
 
@@ -132,7 +132,7 @@ function creatorSelection(homeDir, root) {
     }
 }
 
-function resolveAndWrite(homeDir, workspace, options = {}) {
+async function resolveAndWrite(homeDir, workspace, options = {}) {
     const configPath = path.join(workspace, 'config.local.json');
     let config = {};
     if (fs.existsSync(configPath)) {
@@ -156,7 +156,7 @@ function resolveAndWrite(homeDir, workspace, options = {}) {
         config.engine = toConfigPath(assertEngineVersion(selected.path));
         fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
     }
-    if (!selected.builtin) pullEngineIfRepository(selected.path, options.pullGit);
+    if (!selected.builtin) await pullEngineIfRepository(selected.path, options.pullGit);
     return config.engine;
 }
 
@@ -164,15 +164,50 @@ function isGitRepository(dir) {
     return fs.existsSync(path.join(dir, '.git'));
 }
 
-function pullGitRepository(enginePath) {
-    console.log(`>> git pull --ff-only: ${enginePath}`);
-    const result = spawnSync('git', ['-C', enginePath, 'pull', '--ff-only'], { stdio: 'inherit' });
-    if (result.error) {
-        throw new ResolveEngineError(`无法执行 git pull: ${result.error.message}`);
-    }
-    if (result.status !== 0) {
-        throw new ResolveEngineError(`拉取引擎失败 (exit ${result.status}): ${enginePath}`);
-    }
+async function pullGitRepository(enginePath) {
+    const root = fs.realpathSync(enginePath);
+    const { withCompileLock } = require(fs.existsSync(path.join(__dirname, '../src/core/engine/compile-worker.js'))
+        ? '../src/core/engine/compile-worker' : '../dist/core/engine/compile-worker');
+    const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] }).trim();
+    const caches = ['bin/.cache/dev', 'bin/.cache/logs'];
+    console.log(`>> 更新引擎（仅快进）: ${root}`);
+    git('fetch');
+    await withCompileLock(root, path.join(root, caches[0]), () => {
+        const target = git('rev-parse', '--verify', '@{upstream}^{commit}');
+        if (git('rev-parse', 'HEAD') === target) return;
+        const merge = () => git('merge', '--quiet', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target);
+        // Only the transition from tracked to explicitly ignored Creator caches
+        // requires intervention. Git handles all other changes and conflicts.
+        if (!git('ls-tree', '--name-only', 'HEAD', '--', ...caches) ||
+            git('ls-tree', '--name-only', target, '--', ...caches) ||
+            !git('ls-tree', '--name-only', target, '--', 'bin/.gitignore')) return merge();
+        const rules = git('show', target + ':bin/.gitignore').split(/\r?\n/);
+        if (!rules.includes('/.cache/dev/') || !rules.includes('/.cache/logs/')) return merge();
+        git('merge-base', '--is-ancestor', 'HEAD', target);
+        if (git('diff', '--cached', '--name-only', '--', ...caches)) {
+            throw new ResolveEngineError('引擎缓存存在已暂存的修改，请先处理暂存区。');
+        }
+        const temp = fs.mkdtempSync(path.join(root, 'bin/.cache/cli-upgrade-'));
+        const moved = [];
+        try {
+            for (const cache of caches) {
+                const from = path.join(root, cache);
+                const to = path.join(temp, path.basename(cache));
+                if (!fs.lstatSync(from, { throwIfNoEntry: false })) continue;
+                fs.renameSync(from, to);
+                moved.push({ from, to });
+            }
+            merge();
+        } finally {
+            for (const { from, to } of moved) {
+                if (fs.lstatSync(from, { throwIfNoEntry: false })) {
+                    throw new ResolveEngineError(`迁移期间有其他进程写入 ${from}，原缓存保留在 ${temp}`);
+                }
+                fs.renameSync(to, from);
+            }
+            fs.rmdirSync(temp);
+        }
+    });
 }
 
 function pullEngineIfRepository(enginePath, pullGit = pullGitRepository) {
@@ -180,12 +215,12 @@ function pullEngineIfRepository(enginePath, pullGit = pullGitRepository) {
         console.log(`引擎不是 git 仓库，跳过拉取: ${enginePath}`);
         return;
     }
-    pullGit(enginePath);
+    return pullGit(enginePath);
 }
 
-function main() {
+async function main() {
     try {
-        const enginePath = resolveAndWrite(require('os').homedir(), path.join(__dirname, '..'), {
+        const enginePath = await resolveAndWrite(require('os').homedir(), path.join(__dirname, '..'), {
             preserveConfigured: process.env.COCOS_MCP_MANAGER_INSTALL === '1',
         });
         console.log(`config.local.json engine: ${enginePath}`);
@@ -204,6 +239,7 @@ module.exports = {
     REQUIRED_ENGINE_VERSION,
     ResolveEngineError,
     resolveAndWrite,
+    pullGitRepository,
     resolveJavascriptEngine,
     creatorSelection,
     resolveCreatorInstall,

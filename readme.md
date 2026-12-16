@@ -43,7 +43,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
    npm link --ignore-scripts
    ```
 
-   `npm run resolve-engine` reads the 3.8.8 JavaScript engine selected in the local Cocos Creator settings and writes it to `engine` in `config.local.json`. If that directory is a git repository, it then runs `git pull --ff-only` and finishes only after the pull returns.
+   `npm run resolve-engine` reads the 3.8.8 JavaScript engine selected in the local Cocos Creator settings and writes it to `engine` in `config.local.json`. Custom engine repositories receive fast-forward updates only. Use the updated CLI for the first migration so it can preserve local caches and logs.
 
    Installing dependencies does not compile the engine. For a custom engine, set `engine` in `config.local.json` and run `npm run compiler:engine`. This uses Creator 3.8.8 registered in Dashboard and skips unchanged inputs and outputs. The built-in engine comes precompiled.
 
@@ -51,7 +51,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    A completed check exits 0. Read `state` and `reason`. Only `reusable` confirms a match with a successful build. `unverified` indicates insufficient evidence, including manual builds or pending project migration. `missing` and `invalid` report artifact problems. `incremental` and `rebuild` indicate input changes. Errors preventing inspection exit nonzero.
 
-   Run `cocos engine-prepare --project "<project path>" --json` to prepare the custom engine on demand. The same optional project and `--all` apply. Only verified results exit 0. The `action` field reports `reuse`, `incremental` or `rebuild`. Manual preparation preserves unverified local builds. Updated project installers and Manager can back up and rebuild a recognized legacy Creator cache when the CLI record file is absent and both tools select the same custom engine. Stop concurrent Creator builds before updating. See [engine compilation](src/core/engine/readme.md).
+   Run `cocos engine-prepare --project "<project path>" --json` to prepare the custom engine on demand. The same optional project and `--all` apply. Only verified results exit 0. The `action` field reports `reuse`, `incremental` or `rebuild`. Manual preparation preserves unverified local builds. When Creator and the CLI select the same custom engine, installation and updates can back up and rebuild recognized Creator caches with missing or damaged records or changed outputs. The last unverified cache is retained per engine. Stop concurrent Creator builds before updating. See [engine compilation](src/core/engine/readme.md).
 
    The daily `npm run build` command delegates to `npm run compile` for the CLI, preview, platform resources and service manifest. A default `npm install` already runs this build. Use `npm run generate:dts:ci` separately for type package checks. Run `npm run generate:dts` to intentionally update API snapshots and review the diff before committing.
 

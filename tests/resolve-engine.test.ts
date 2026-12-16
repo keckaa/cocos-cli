@@ -42,19 +42,19 @@ describe('resolveAndWrite', () => {
         expect(scriptVersion).toBe(REQUIRED_ENGINE_VERSION);
     });
 
-    test('自定义 JavaScript 引擎写入 engine，并保留 project', () => {
+    test('自定义 JavaScript 引擎写入 engine，并保留 project', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
         writeFileSync(join(workspace, 'config.local.json'), JSON.stringify({ project: 'keep-me', engine: 'old' }));
 
-        const written = resolveAndWrite(home, workspace);
+        const written = await resolveAndWrite(home, workspace);
 
         expect(written).toBe(engine.replace(/\\/g, '/'));
         expect(readConfig(workspace)).toEqual({ project: 'keep-me', engine: written });
     });
 
-    test('自动更新保留开发者的相对路径，不拉取任一不同的仓库', () => {
+    test('自动更新保留开发者的相对路径，不拉取任一不同的仓库', async () => {
         const local = join(workspace, '自定义 引擎');
         writeEngine(local, '3.8.8');
         for (const root of [local, engine]) mkdirSync(join(root, '.git'));
@@ -63,38 +63,38 @@ describe('resolveAndWrite', () => {
         writeFileSync(config, original);
         const pullGit = jest.fn();
         const update = () => resolveAndWrite(home, workspace, { preserveConfigured: true, pullGit });
-        expect(update()).toBe('./自定义 引擎');
+        expect(await update()).toBe('./自定义 引擎');
         const profile = join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json');
         const select = (custom: string) => writeJson(profile, {
             engine: { '388': { javascript: { builtin: false, custom } } },
         });
         select(engine);
-        expect(update()).toBe('./自定义 引擎');
+        expect(await update()).toBe('./自定义 引擎');
         expect(pullGit).not.toHaveBeenCalled();
         select(local);
-        update();
+        await update();
         expect(pullGit).toHaveBeenCalledTimes(1);
         expect(pullGit).toHaveBeenCalledWith(local);
         expect(readFileSync(config, 'utf8')).toBe(original);
     });
 
-    test('自动更新不覆盖失效的开发路径，首次安装仍可从 Creator 初始化', () => {
+    test('自动更新不覆盖失效的开发路径，首次安装仍可从 Creator 初始化', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
         const update = () => resolveAndWrite(home, workspace, { preserveConfigured: true });
-        expect(update()).toBe(engine.replace(/\\/g, '/'));
+        expect(await update()).toBe(engine.replace(/\\/g, '/'));
         writeJson(join(workspace, 'config.local.json'), { engine: './missing' });
-        expect(update).toThrow(/package.json/);
+        await expect(update()).rejects.toThrow(/package.json/);
         expect(readConfig(workspace).engine).toBe('./missing');
     });
 
-    test('没有配置文件时只写入 engine', () => {
+    test('没有配置文件时只写入 engine', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
 
-        resolveAndWrite(home, workspace);
+        await resolveAndWrite(home, workspace);
 
         expect(readConfig(workspace)).toEqual({ engine: engine.replace(/\\/g, '/') });
     });
@@ -113,7 +113,7 @@ describe('resolveAndWrite', () => {
         expect(creatorPaths(app, 'darwin')).toEqual(creatorPaths(install, 'darwin'));
     });
 
-    test('内置引擎使用 Creator 3.8.8 安装目录', () => {
+    test('内置引擎使用 Creator 3.8.8 安装目录', async () => {
         const install = join(home, 'Creator', '3.8.8');
         const resources = process.platform === 'darwin' ? join(install, 'CocosCreator.app', 'Contents', 'Resources') : join(install, 'resources');
         const builtin = join(resources, 'resources', '3d', 'engine');
@@ -127,13 +127,13 @@ describe('resolveAndWrite', () => {
 
         mkdirSync(join(builtin, '.git'));
         const pullGit = jest.fn();
-        const written = resolveAndWrite(home, workspace, { pullGit });
-        resolveAndWrite(home, workspace, { pullGit, preserveConfigured: true });
+        const written = await resolveAndWrite(home, workspace, { pullGit });
+        await resolveAndWrite(home, workspace, { pullGit, preserveConfigured: true });
         expect(pullGit).not.toHaveBeenCalled();
         expect(written).toBe(builtin.replace(/\\/g, '/'));
     });
 
-    test('版本不是 3.8.8 时不改已有配置', () => {
+    test('版本不是 3.8.8 时不改已有配置', async () => {
         writeEngine(engine, '4.0.0');
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
@@ -141,20 +141,20 @@ describe('resolveAndWrite', () => {
         const original = JSON.stringify({ project: 'keep-me', engine: 'old' });
         writeFileSync(join(workspace, 'config.local.json'), original);
 
-        expect(() => resolveAndWrite(home, workspace)).toThrow(ResolveEngineError);
+        await expect(resolveAndWrite(home, workspace)).rejects.toThrow(ResolveEngineError);
         expect(readFileSync(join(workspace, 'config.local.json'), 'utf-8')).toBe(original);
     });
 
-    test('custom 为空时不写配置', () => {
+    test('custom 为空时不写配置', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: '' } } },
         });
 
-        expect(() => resolveAndWrite(home, workspace)).toThrow(/custom 为空/);
+        await expect(resolveAndWrite(home, workspace)).rejects.toThrow(/custom 为空/);
         expect(() => readConfig(workspace)).toThrow();
     });
 
-    test('多份 3.8.8 安装时退出并列出路径', () => {
+    test('多份 3.8.8 安装时退出并列出路径', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: true } } },
         });
@@ -168,11 +168,11 @@ describe('resolveAndWrite', () => {
             },
         });
 
-        expect(() => resolveAndWrite(home, workspace)).toThrow(/D:\/editors\/a[\s\S]*D:\/editors\/b/);
+        await expect(resolveAndWrite(home, workspace)).rejects.toThrow(/D:\/editors\/a[\s\S]*D:\/editors\/b/);
         expect(() => readConfig(workspace)).toThrow();
     });
 
-    test('没有 3.8.8 安装目录时不写配置', () => {
+    test('没有 3.8.8 安装目录时不写配置', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: true } } },
         });
@@ -181,11 +181,11 @@ describe('resolveAndWrite', () => {
         });
         writeFileSync(join(workspace, 'config.local.json'), '{"project":"keep-me"}');
 
-        expect(() => resolveAndWrite(home, workspace)).toThrow(/没有 version 为 3\.8\.8/);
+        await expect(resolveAndWrite(home, workspace)).rejects.toThrow(/没有 version 为 3\.8\.8/);
         expect(readConfig(workspace)).toEqual({ project: 'keep-me' });
     });
 
-    test('引擎是 git 仓库时，写完配置再拉取', () => {
+    test('引擎是 git 仓库时，写完配置再拉取', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
@@ -196,41 +196,41 @@ describe('resolveAndWrite', () => {
             expect(readConfig(workspace).engine).toBe(engine.replace(/\\/g, '/'));
         };
 
-        resolveAndWrite(home, workspace, { pullGit });
+        await resolveAndWrite(home, workspace, { pullGit });
 
         expect(order).toEqual(['pull']);
     });
 
-    test('引擎不是 git 仓库时不拉取', () => {
+    test('引擎不是 git 仓库时不拉取', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
         const pullGit = jest.fn();
 
-        resolveAndWrite(home, workspace, { pullGit });
+        await resolveAndWrite(home, workspace, { pullGit });
 
         expect(pullGit).not.toHaveBeenCalled();
     });
 
-    test('拉取失败时配置已写入，并中断后续步骤', () => {
+    test('拉取失败时配置已写入，并中断后续步骤', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '388': { javascript: { builtin: false, custom: engine } } },
         });
         mkdirSync(join(engine, '.git'));
 
-        expect(() => resolveAndWrite(home, workspace, {
+        await expect(resolveAndWrite(home, workspace, {
             pullGit: () => {
                 throw new ResolveEngineError('拉取引擎失败 (exit 1)');
             },
-        })).toThrow(/拉取引擎失败/);
+        })).rejects.toThrow(/拉取引擎失败/);
         expect(readConfig(workspace).engine).toBe(engine.replace(/\\/g, '/'));
     });
 
-    test('没有 388 的 javascript 设置时退出', () => {
+    test('没有 388 的 javascript 设置时退出', async () => {
         writeJson(join(home, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json'), {
             engine: { '380': { native: { builtin: true } } },
         });
 
-        expect(() => resolveAndWrite(home, workspace)).toThrow(/engine\.388\.javascript/);
+        await expect(resolveAndWrite(home, workspace)).rejects.toThrow(/engine\.388\.javascript/);
     });
 });
