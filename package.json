@@ -15,6 +15,7 @@
     },
     "scripts": {
         "init": "node workflow/init.js",
+        "init:ensure": "node workflow/init.js --ensure",
         "resolve-engine": "node workflow/resolve-engine.js",
         "clear": "node workflow/clear.js",
         "update:repos": "node workflow/update-repo.js",

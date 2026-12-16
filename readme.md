@@ -42,6 +42,8 @@ For native development, please refer to the [Native Development Setup Guide](htt
    npm link --ignore-scripts
    ```
 
+   Manager runs `npm run init:ensure` during installation and updates. Use it to retry an interrupted setup. It clones missing build dependencies from `repo.json`, preserves existing checkouts and runs `npm run install:engine` when declarations or the native pack tool are missing. The original `npm run init` still forcibly updates dependency checkouts.
+
    `npm run resolve-engine` reads the 3.8.8 JavaScript engine selected in the local Cocos Creator settings and writes it to `engine` in `config.local.json`. Custom engine repositories receive fast-forward updates only. Use the updated CLI for the first migration so it can preserve local caches and logs.
 
    Installing dependencies does not compile the engine. For a custom engine, set `engine` in `config.local.json` and run `npm run compiler:engine`. This uses Creator 3.8.8 registered in Dashboard and skips unchanged inputs and outputs. The built-in engine comes precompiled.

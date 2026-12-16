@@ -42,6 +42,8 @@ Windows x64 和 macOS 12+（Intel、Apple Silicon）使用 Node.js 22、24、26 
    npm link --ignore-scripts
    ```
 
+   Manager 安装或更新使用 `npm run init:ensure`。首次初始化中断时也可以用它重试。命令按 `repo.json` 补齐缺失的构建依赖仓库，已有仓库保留本地改动。构建引擎的声明或原生打包工具缺失时会重新执行 `npm run install:engine`。原有 `npm run init` 仍会强制更新依赖仓库，不能用于保留开发改动的重试。
+
    `npm run resolve-engine` 读取本机 Cocos Creator 当前选中的 3.8.8 JavaScript 引擎，写入 `config.local.json` 的 `engine`。自定义引擎使用 Git 时，命令只快进当前分支。首次迁移请用新版 CLI 更新，以保留本机缓存和日志。
 
    安装依赖不会编译引擎。使用自定义引擎时，在配置好 `config.local.json` 的 `engine` 后运行 `npm run compiler:engine`。它使用 Dashboard 登记的 Creator 3.8.8，输入和产物未变化时跳过。内置引擎直接使用已有产物。

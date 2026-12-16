@@ -154,7 +154,7 @@ async function resolveAndWrite(homeDir, workspace, options = {}) {
     } else {
         selected = javascriptSelection(homeDir);
         config.engine = toConfigPath(assertEngineVersion(selected.path));
-        fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
+        if (!options.checkOnly) fs.writeFileSync(configPath, `${JSON.stringify(config, null, 4)}\n`);
     }
     if (!selected.builtin) await pullEngineIfRepository(selected.path, options.pullGit);
     return config.engine;
@@ -164,18 +164,42 @@ function isGitRepository(dir) {
     return fs.existsSync(path.join(dir, '.git'));
 }
 
-async function pullGitRepository(enginePath) {
+async function checkEngineUpdate(homeDir, workspace) {
+    let fetched;
+    await resolveAndWrite(homeDir, workspace, {
+        preserveConfigured: true, checkOnly: true,
+        pullGit: async enginePath => {
+            fetched = await pullGitRepository(enginePath, { checkOnly: true });
+        },
+    });
+    return fetched;
+}
+
+async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}) {
     const root = fs.realpathSync(enginePath);
-    const { withCompileLock } = require(fs.existsSync(path.join(__dirname, '../src/core/engine/compile-worker.js'))
-        ? '../src/core/engine/compile-worker' : '../dist/core/engine/compile-worker');
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] }).trim();
     const caches = ['bin/.cache/dev', 'bin/.cache/logs'];
-    console.log(`>> 更新引擎（仅快进）: ${root}`);
-    git('fetch');
-    await withCompileLock(root, path.join(root, caches[0]), () => {
-        const target = git('rev-parse', '--verify', '@{upstream}^{commit}');
-        if (git('rev-parse', 'HEAD') === target) return;
-        const merge = () => git('merge', '--quiet', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target);
+    console.log(`>> ${checkOnly ? '预检' : '更新'}引擎（仅快进）: ${root}`);
+    if (!fetched) git('fetch');
+    let target;
+    const update = () => {
+        target = git('rev-parse', '--verify', '@{upstream}^{commit}');
+        if (fetched && (fetched.root !== root || fetched.target !== target)) {
+            throw new ResolveEngineError('引擎更新目标已改变，请重新执行更新。');
+        }
+        const head = git('rev-parse', 'HEAD');
+        if (head === target) return;
+        if (checkOnly && git('merge-base', 'HEAD', target) !== head) {
+            throw new ResolveEngineError(`引擎无法快进，请先检查本地分支: ${root}`);
+        }
+        const merge = () => {
+            if (checkOnly) {
+                // Refresh stat-only changes before Git checks the worktree.
+                git('update-index', '-q', '--refresh');
+                return git('read-tree', '--dry-run', '-m', '-u', 'HEAD', target);
+            }
+            return git('merge', '--quiet', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target);
+        };
         // Only the transition from tracked to explicitly ignored Creator caches
         // requires intervention. Git handles all other changes and conflicts.
         if (!git('ls-tree', '--name-only', 'HEAD', '--', ...caches) ||
@@ -186,6 +210,15 @@ async function pullGitRepository(enginePath) {
         git('merge-base', '--is-ancestor', 'HEAD', target);
         if (git('diff', '--cached', '--name-only', '--', ...caches)) {
             throw new ResolveEngineError('引擎缓存存在已暂存的修改，请先处理暂存区。');
+        }
+        // The cache moves aside under the lock. Check only incoming source paths here.
+        if (checkOnly) {
+            const exclude = caches.map(dir => ':(exclude)' + dir);
+            const incoming = new Set(git('diff', '--name-only', '--no-renames', '-z', head, target, '--', ...exclude).split('\0'));
+            const local = git('diff', '--name-only', '--no-renames', '-z', head, '--', ...exclude);
+            const conflict = local.split('\0').find(file => file && incoming.has(file));
+            if (conflict) throw new ResolveEngineError(`引擎更新会覆盖本地修改: ${conflict}`);
+            return;
         }
         const temp = fs.mkdtempSync(path.join(root, 'bin/.cache/cli-upgrade-'));
         const moved = [];
@@ -207,7 +240,14 @@ async function pullGitRepository(enginePath) {
             }
             fs.rmdirSync(temp);
         }
-    });
+    };
+    if (checkOnly) {
+        update();
+        return { root, target };
+    }
+    const { withCompileLock } = require(fs.existsSync(path.join(__dirname, '../src/core/engine/compile-worker.js'))
+        ? '../src/core/engine/compile-worker' : '../dist/core/engine/compile-worker');
+    await withCompileLock(root, path.join(root, caches[0]), update);
 }
 
 function pullEngineIfRepository(enginePath, pullGit = pullGitRepository) {
@@ -222,6 +262,9 @@ async function main() {
     try {
         const enginePath = await resolveAndWrite(require('os').homedir(), path.join(__dirname, '..'), {
             preserveConfigured: process.env.COCOS_MCP_MANAGER_INSTALL === '1',
+            pullGit: root => pullGitRepository(root, {
+                fetched: process.env.COCOS_MCP_FETCHED_ENGINE && JSON.parse(process.env.COCOS_MCP_FETCHED_ENGINE),
+            }),
         });
         console.log(`config.local.json engine: ${enginePath}`);
     } catch (error) {
@@ -239,6 +282,7 @@ module.exports = {
     REQUIRED_ENGINE_VERSION,
     ResolveEngineError,
     resolveAndWrite,
+    checkEngineUpdate,
     pullGitRepository,
     resolveJavascriptEngine,
     creatorSelection,

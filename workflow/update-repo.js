@@ -144,7 +144,7 @@ class UpdateRepo {
     /**
      * 克隆单个仓库
      */
-    async cloneRepository(key, config) {
+    async cloneRepository(key, config, { missingOnly = false } = {}) {
         const { repo, dist, branch, tag } = config;
         
         if (!repo || !dist) {
@@ -159,7 +159,12 @@ class UpdateRepo {
         console.log(`目标目录: ${targetDir}`);
 
         // 如果目标目录已存在，尝试更新而不是删除
-        if (fs.existsSync(targetDir)) {
+        if (missingOnly) {
+            if (this.isGitRepository(targetDir)) return true;
+            if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length) {
+                throw new Error(`构建依赖目录不是 Git 仓库，保留原目录: ${targetDir}`);
+            }
+        } else if (fs.existsSync(targetDir)) {
             console.log(`目标目录已存在: ${targetDir}`);
             const updateSuccess = await this.updateExistingRepository(key, config, targetDir);
             

@@ -5,6 +5,44 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const UpdateRepo = require('./update-repo');
+const { ensureDependencies } = require('./init');
+const utils = require('./utils');
+
+test('ensure resumes missing checkouts and unfinished engine install without resetting local edits', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '安装 重试-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const repo = path.join(root, 'source');
+    const engine = path.join(root, 'engine');
+    const external = path.join(engine, 'native/external');
+    const git = (...args) => execFileSync('git', args, { cwd: repo });
+    fs.mkdirSync(path.join(repo, 'editor/exports'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'editor/exports/main.ts'), 'original');
+    git('init', '-q');
+    git('add', '.');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
+    const updater = new UpdateRepo();
+    updater.readRepoConfig = () => ({ engine: { repo, dist: engine }, external: { repo, dist: external } });
+    t.mock.method(updater, 'updateExistingRepository', () => assert.fail('must not reset dependencies'));
+    const install = t.mock.method(utils, 'runCommand', async command => {
+        assert.equal(command, 'npm run install:engine');
+        for (const file of ['bin/.declarations/cc.d.ts', 'bin/.declarations/cc.editor.d.ts', 'scripts/native-pack-tool/dist/index.js']) {
+            fs.mkdirSync(path.dirname(path.join(engine, file)), { recursive: true });
+            fs.writeFileSync(path.join(engine, file), 'generated');
+        }
+    });
+    await updater.cloneRepository('engine', updater.readRepoConfig().engine);
+    const edited = path.join(engine, 'editor/exports/main.ts');
+    fs.writeFileSync(edited, 'local');
+    await ensureDependencies(updater);
+    assert.ok(fs.existsSync(path.join(external, '.git')));
+    await ensureDependencies(updater);
+    assert.equal(install.mock.callCount(), 1);
+    fs.unlinkSync(path.join(engine, 'bin/.declarations/cc.editor.d.ts'));
+    await ensureDependencies(updater);
+    assert.equal(install.mock.callCount(), 2);
+    assert.equal(fs.readFileSync(edited, 'utf8'), 'local');
+    await assert.rejects(updater.cloneRepository('unknown', { repo, dist: root }, { missingOnly: true }), /保留原目录/);
+});
 
 test('init clones branch and tag dependencies under a path with spaces and shell characters', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'CLI 安装 & '));
