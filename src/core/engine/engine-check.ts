@@ -49,7 +49,7 @@ async function engineStatus(workspace: string, project: string | undefined, all:
     const { readMap, features } = await inspectProjectMaps(root, config);
     const { editorBundle, ...build } = readOnly
         ? { state: 'unverified', reason: 'creator-selection-mismatch', detail: info.creator.error ?? info.creator.path }
-        : await runEngineBuild(root, !all, features, prepare);
+        : await runEngineBuild(root, !all, features, prepare, ifSelected && process.env.COCOS_CLI_MIGRATE_ENGINE === '1');
     const artifacts = before ?? inspectArtifacts(out, all);
     if (!artifacts.digest) return { ...info, ...artifacts, detail: build.detail ?? build.reason };
     const maps = await Promise.all([readMap(), readMap(true)]);

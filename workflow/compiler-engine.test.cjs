@@ -3,14 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits, preparation, withCompileLock, verifyInputs } = require('../src/core/engine/compile-worker');
+const { snapshot, inspectBuild, inspectArtifacts, checkProjectUnits, preparation, migrateBuild, stampPath, withCompileLock, verifyInputs } = require('../src/core/engine/compile-worker');
 
 const first = 'System.register("a", [], function () { return {}; });';
 const second = 'System.register("b", ["a"], function () { return {}; });';
 
 function fixture(t) {
-    const root = fs.mkdtempSync(join(tmpdir(), '测试 引擎-'));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const parent = fs.mkdtempSync(join(tmpdir(), '测试 引擎-'));
+    t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+    const root = join(parent, 'engine');
+    fs.mkdirSync(root);
     const out = join(root, 'bin/.cache/dev');
     const source = join(root, 'main.ts');
     const external = join(root, 'external.js');
@@ -239,9 +241,9 @@ function sharedEngine(t) {
     const stats = { hasFeature: () => true, getUnitsOfFeatures: ids => ids.map(id => id.split('-')[0]) };
     const config = 'config';
     const previous = { ...snapshot(root, out, record, null, stats), config };
-    function decide(editorOnly = true, stamp = previous, features = ['spine-4.2']) {
+    function decide(editorOnly = true, stamp = previous, features = ['spine-4.2'], migrate = false) {
         const build = inspectBuild(root, out, config, stamp, stats, editorOnly);
-        return preparation({ ...build, root, config, previous: stamp, stats }, out, editorOnly, features);
+        return preparation({ ...build, root, config, previous: stamp, stats }, out, editorOnly, features, migrate);
     }
     return { root, out, source, decide, previous };
 }
@@ -256,6 +258,58 @@ test('prepare preserves manual builds and checks both targets before writing', t
     assert.equal(decide().action, undefined);
     fs.rmSync(out, { recursive: true });
     assert.equal(decide(true, null).action, 'rebuild');
+});
+
+test('only installation can migrate an old Creator cache with no CLI record', t => {
+    const { root, out, decide } = sharedEngine(t);
+    const install = () => decide(true, null, undefined, true);
+    assert.equal(decide(true, null).action, undefined);
+    assert.deepEqual(install(), { action: 'rebuild', migrate: true });
+    assert.equal(decide(true, undefined, undefined, true).action, 'reuse');
+    fs.writeFileSync(join(out, 'editor/loader.js'), 'local debugging');
+    assert.equal(decide(true, undefined, undefined, true).reason, 'outputs-changed');
+    const stamp = stampPath(root);
+    const original = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (file, ...args) => file === stamp ? {} : original(file, ...args));
+    assert.equal(install().action, undefined);
+    t.mock.restoreAll();
+    fs.writeFileSync(join(out, '.incremental.json'), '{"targets":[{},{}]}');
+    assert.equal(install().action, undefined);
+    fs.writeFileSync(join(out, '.incremental.json'), '{');
+    assert.equal(install().action, undefined);
+    fs.unlinkSync(join(out, '.incremental.json'));
+    assert.equal(install().action, undefined);
+});
+
+test('migration retains the complete old cache on the engine volume', async t => {
+    const { root, out } = sharedEngine(t);
+    fs.writeFileSync(join(out, '.debug'), 'original');
+    const result = await migrateBuild(root, out, async () => {
+        assert.equal(fs.existsSync(out), false);
+        fs.mkdirSync(out);
+        fs.writeFileSync(join(out, 'VERSION'), 'new');
+        return { state: 'reusable' };
+    });
+    assert.equal(result.state, 'reusable');
+    const parent = join(root, '..');
+    const backup = fs.readdirSync(parent).find(name => name.startsWith('.cocos-cli-backup-'));
+    assert.equal(fs.readFileSync(join(parent, backup, 'dev/.debug'), 'utf8'), 'original');
+    assert.equal(fs.readFileSync(join(out, 'VERSION'), 'utf8'), 'new');
+});
+
+test('migration restores both targets on compiler failure or a rejected project', async t => {
+    const { root, out } = sharedEngine(t);
+    const digest = inspectArtifacts(out, true).digest;
+    await assert.rejects(migrateBuild(root, out, async () => {
+        fs.mkdirSync(out);
+        fs.writeFileSync(join(out, 'partial'), 'failed');
+        throw new Error('compiler failed');
+    }), /compiler failed/);
+    assert.equal(inspectArtifacts(out, true).digest, digest);
+    assert.equal(fs.existsSync(join(out, 'partial')), false);
+    const failed = await migrateBuild(root, out, async () => ({ state: 'unverified', reason: 'project-entry-mismatch' }));
+    assert.equal(failed.reason, 'project-entry-mismatch');
+    assert.equal(inspectArtifacts(out, true).digest, digest);
 });
 
 test('prepare repairs missing or empty bundles only with matching surviving files', t => {

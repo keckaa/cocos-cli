@@ -288,9 +288,8 @@ async function inspect(root, out, version, settings, force, editorOnly) {
     return { root, config, entries, glob, stats, previous, ...inspectBuild(root, out, config, previous, stats, editorOnly) };
 }
 
-// Creator writes both targets in a single invocation. Only an explicit manual
-// compilation may replace an existing build of unknown origin.
-function preparation(build, out, editorOnly, features) {
+// Creator writes both targets in a single invocation.
+function preparation(build, out, editorOnly, features, migrate = false) {
     // A valid Editor record alone cannot authorize overwriting a manually
     // rebuilt Preview. Verify both targets before asking Creator to write.
     if (editorOnly && build.previous?.editor && ['incremental', 'rebuild'].includes(build.state)) {
@@ -300,8 +299,18 @@ function preparation(build, out, editorOnly, features) {
     const project = checkProjectUnits(build, features);
     if (project.state === 'reusable') return { ...project, action: 'reuse' };
     if (project.state === 'unverified') {
-        if (fs.existsSync(out) && fs.readdirSync(out).length) return project;
-        return { action: 'rebuild' };
+        if (!fs.existsSync(out) || !fs.readdirSync(out).length) return { action: 'rebuild' };
+        // A corrupt stamp also reports no-build-record. Only an absent file is eligible.
+        if (migrate && project.reason === 'no-build-record' && !fs.lstatSync(stampPath(build.root), { throwIfNoEntry: false })) {
+            const record = readCache(join(out, '.incremental.json'));
+            // Old Git checkouts can contain absolute paths from another machine.
+            // Recognize the two Creator targets, but never trust their bytes as current.
+            if (Array.isArray(record?.targets) && record.targets.length === 2 &&
+                record.targets.every(target => target?.files) && fs.existsSync(join(out, 'VERSION'))) {
+                return { action: 'rebuild', migrate: true };
+            }
+        }
+        return project;
     }
     return { action: project.state, inputs: build.current.inputs };
 }
@@ -339,18 +348,49 @@ function verifyInputs(before, after, result) {
     }
 }
 
-async function compile(root, out, version, settings, mode, features) {
+// Move the entire cache on the same volume. Keep the original for local debugging.
+async function migrateBuild(root, out, rebuild) {
+    const backup = fs.mkdtempSync(join(dirname(root), '.cocos-cli-backup-'));
+    const original = join(backup, 'dev');
+    try {
+        fs.renameSync(out, original);
+    } catch (error) {
+        fs.rmdirSync(backup);
+        throw error;
+    }
+    console.error(`首次建立引擎编译记录，旧产物已备份到 ${original}`);
+    let verified = false;
+    try {
+        const result = await rebuild();
+        verified = result.state === 'reusable';
+        return result;
+    } finally {
+        if (!verified) {
+            if (fs.existsSync(out)) fs.renameSync(out, join(backup, 'failed'));
+            fs.renameSync(original, out);
+            console.error('首次编译未通过，已恢复原引擎产物。');
+        }
+    }
+}
+
+async function compile(root, out, version, settings, mode, features, migrate) {
     const prepare = mode === '--prepare' || mode === '--prepare-editor';
     const editorOnly = mode === '--prepare-editor';
     return withCompileLock(root, out, async () => {
         const build = await inspect(root, out, version, settings, mode === '--force', editorOnly);
-        const decision = prepare ? preparation(build, out, editorOnly, features) : { action: build.state };
+        const decision = prepare ? preparation(build, out, editorOnly, features, migrate) : { action: build.state };
         const { config, stats, previous, current } = build;
         if (prepare && (!decision.action || decision.action === 'reuse')) return decision;
         const stamp = stampPath(root);
         fs.mkdirSync(dirname(stamp), { recursive: true });
         function save({ inputs, bundles, outputs, editor }) {
-            fs.writeFileSync(stamp, JSON.stringify({ config, inputs, bundles, outputs, editor, projectMaps: true }));
+            const temp = `${stamp}.${process.pid}.tmp`;
+            try {
+                fs.writeFileSync(temp, JSON.stringify({ config, inputs, bundles, outputs, editor, projectMaps: true }));
+                fs.renameSync(temp, stamp);
+            } finally {
+                fs.rmSync(temp, { force: true });
+            }
         }
         if (decision.action === 'reusable') {
             if (!previous.editor || !previous.projectMaps || Object.keys(current.bundles).some(dir => current.bundles[dir].raw !== previous.bundles?.[dir]?.raw)) {
@@ -369,22 +409,27 @@ async function compile(root, out, version, settings, mode, features) {
             const path = join(root, file);
             inputs[relative(root, path).split(sep).join('/')] ??= fileHash(path);
         }
-        fs.rmSync(stamp, { force: true });
-        // QuickCompiler tracks mtimes. Only reuse its transform cache for edits it can see.
-        // Missing VERSION tells Creator itself to invalidate the cache before rebuilding.
-        if (decision.action !== 'incremental') fs.rmSync(join(out, 'VERSION'), { force: true });
-        await compiler.compileEngine(root, true, { isNativeScene: false });
-        const result = snapshot(root, out, readJson(join(out, '.incremental.json')), null, stats);
-        if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
-        verifyInputs({ config, inputs }, await configuration(root, settings, build.glob), result);
-        const artifacts = inspectArtifacts(out, true);
-        if (!artifacts.digest) throw new Error(`Creator 编译产物异常 ${artifacts.file ?? artifacts.reason}`);
-        const verified = inspectBuild(root, out, config, { ...result, config }, stats);
-        if (verified.state !== 'reusable') throw new Error('编译期间引擎输入或产物发生变化');
-        const project = prepare && checkProjectUnits({ ...verified, config, stats }, features);
-        if (project && project.state !== 'reusable') return { ...project, action: decision.action };
-        save(result);
-        if (prepare) return { ...project, action: decision.action };
+        // A failed recompilation must not look like a first install on the next update.
+        if (fs.existsSync(stamp)) fs.writeFileSync(stamp, 'null');
+        return decision.migrate ? migrateBuild(root, out, rebuild) : rebuild();
+
+        async function rebuild() {
+            // QuickCompiler tracks mtimes. Only reuse its transform cache for edits it can see.
+            // Missing VERSION tells Creator itself to invalidate the cache before rebuilding.
+            if (decision.action !== 'incremental') fs.rmSync(join(out, 'VERSION'), { force: true });
+            await compiler.compileEngine(root, true, { isNativeScene: false });
+            const result = snapshot(root, out, readJson(join(out, '.incremental.json')), null, stats);
+            if (!result) throw new Error('Creator 编译记录或引擎产物不完整');
+            verifyInputs({ config, inputs }, await configuration(root, settings, build.glob), result);
+            const artifacts = inspectArtifacts(out, true);
+            if (!artifacts.digest) throw new Error(`Creator 编译产物异常 ${artifacts.file ?? artifacts.reason}`);
+            const verified = inspectBuild(root, out, config, { ...result, config }, stats);
+            if (verified.state !== 'reusable') throw new Error('编译期间引擎输入或产物发生变化');
+            const project = prepare && checkProjectUnits({ ...verified, config, stats }, features);
+            if (project && project.state !== 'reusable') return { ...project, action: decision.action };
+            save(result);
+            if (prepare) return { ...project, action: decision.action };
+        }
     });
 }
 
@@ -405,10 +450,10 @@ function checkProjectUnits(build, features) {
     return { state, reason, ...evidence };
 }
 
-module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, withCompileLock, verifyInputs };
+module.exports = { snapshot, inspectBuild, stampPath, inspectArtifacts, checkProjectUnits, preparation, migrateBuild, withCompileLock, verifyInputs };
 
 if (require.main === module) {
-    const [root, out, version, settings, flag, features] = process.argv.slice(2);
+    const [root, out, version, settings, flag, features, migrate] = process.argv.slice(2);
     const check = flag === '--check-editor' || flag === '--check';
     const prepare = flag === '--prepare-editor' || flag === '--prepare';
     if (!check && !prepare && flag !== '--compile' && flag !== '--force') throw new Error('未知引擎操作');
@@ -417,7 +462,7 @@ if (require.main === module) {
     const task = check
         ? inspect(root, out, version, JSON.parse(settings), false, flag === '--check-editor')
             .then(build => checkProjectUnits(build, JSON.parse(features)))
-        : compile(root, out, version, JSON.parse(settings), flag, prepare && JSON.parse(features));
+        : compile(root, out, version, JSON.parse(settings), flag, prepare && JSON.parse(features), migrate === '--migrate');
     task.then(result => {
         if (check || prepare) process.stdout.write(JSON.stringify(result));
     }).catch((error) => {
