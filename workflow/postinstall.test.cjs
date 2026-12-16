@@ -19,6 +19,9 @@ async function runPostinstall(env = {}, development = true) {
     };
     const requireMock = name => {
         if (name === './utils') return utils;
+        if (name === './native-bindings') return {
+            ensureNativeBindings: () => calls.push({ command: 'check', args: ['./workflow/native-bindings.js'] }),
+        };
         throw new Error(`Unexpected dependency: ${name}`);
     };
     const execute = vm.runInNewContext(wrap(source), {
@@ -38,6 +41,7 @@ function scripts(calls) {
 }
 
 const preparation = [
+    './workflow/native-bindings.js',
     './workflow/build-cc-module.js',
     './workflow/generate-i18n-types.js',
 ];
@@ -71,9 +75,9 @@ test('non-development installations remain a no-op', async () => {
 });
 
 test('installed native bindings load in Node without a display', () => {
-    // Loading the bindings checks ABI and shared libraries without asking a GPU for a context.
-    assert.equal(typeof require('gl'), 'function');
-    assert.ok(require('sharp').versions.vips);
+    const { checkBinding } = require('./native-bindings');
+    checkBinding('gl');
+    checkBinding('sharp');
 });
 
 test('shared CI setup prepares dependencies and tools before exactly one explicit build', async () => {

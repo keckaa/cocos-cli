@@ -22,6 +22,8 @@
 
 Windows x64 和 macOS 12+（Intel、Apple Silicon）使用 Node.js 22、24、26 时，`gl` 默认下载匹配的预编译包。无需全局安装 `node-gyp`。若缺少匹配包或下载失败，npm 会尝试本机编译，此时需要 Python 和 Windows 的 Visual Studio C++ 构建工具或 macOS 的 Xcode 命令行工具。
 
+升级 Node.js、切换 Node.js 架构或安装中断后，在源码目录重新运行 `npm install`，也可以在 Manager 中更新 cocos-cli。安装脚本会用当前 Node.js 加载 `gl` 和 `sharp`，无需显示器或创建图形上下文。可加载的模块直接复用，原生绑定缺失或不兼容时仅对受影响的模块执行一次 `npm rebuild` 并复验。请保持 npm 安装脚本启用。同一目录的 `gl` 绑定供当前架构和 Node.js ABI 使用。
+
 原生开发请参考 [原生开发环境搭建指南](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) 获取详细的搭建说明。
 
 ## 🛠️ 安装

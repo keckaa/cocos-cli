@@ -4,6 +4,7 @@ if (!utils.hasDevelopmentEnvironment()) return;
 
 // 安装阶段尚未选择项目引擎。只准备 CLI 自身，编译引擎由 compiler:engine 显式触发。
 async function prepareCli() {
+    await require('./native-bindings').ensureNativeBindings();
     await utils.runCommand('node', ['./workflow/build-cc-module.js']);
     await utils.runCommand('node', ['./workflow/generate-i18n-types.js']);
     if (process.env.COCOS_SKIP_POSTINSTALL_BUILD !== 'true') {

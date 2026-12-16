@@ -22,6 +22,8 @@
 
 On Windows x64 and macOS 12+ (Intel and Apple Silicon), `gl` downloads prebuilt binaries for Node.js 22, 24 and 26. No global `node-gyp` installation is needed. If no matching binary is available or the download fails, building from source requires Python and Visual Studio C++ Build Tools on Windows or Xcode Command Line Tools on macOS.
 
+After a Node.js upgrade, an architecture switch or an interrupted install, run `npm install` again in the source checkout with npm scripts enabled, or update cocos-cli in Manager. The installer loads `gl` and `sharp` under the current Node.js runtime without creating a graphics context. It runs `npm rebuild` once for missing or incompatible native bindings and checks them again. Working modules are reused. Each checkout's `gl` binding serves one architecture and Node.js ABI at a time.
+
 For native development, please refer to the [Native Development Setup Guide](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) for detailed setup instructions.
 
 ## 🛠️ Installation
