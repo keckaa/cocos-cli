@@ -885,9 +885,9 @@ export declare type ISupportCreateCCType =
 | 'cc.PhysicsMaterial'
 | 'cc.LabelAtlas'
 | 'cc.RenderTexture'
-| 'cc.AnimationGraph'
+| 'cc.animation.AnimationGraph'
 | 'cc.AnimationMask'
-| 'cc.AnimationGraphVariant';
+| 'cc.animation.AnimationGraphVariant';
 export declare type ISupportCreateType = typeof SUPPORT_CREATE_TYPES[number];
 export declare interface IUerDataConfigItem {
     key?: string;
@@ -1411,6 +1411,16 @@ export declare class AssetDB extends EventEmitter {
     _lock: boolean;
     _waitLockHandler: Function[];
     cachePath: string;
+    private _externalPrepareTail;
+    private _externalSnapshotActive;
+    private _externalSnapshotGeneration;
+    private _externalScheduledAssets;
+    private _externalImportErrors;
+    private _removedSourceAssets;
+    get externalSnapshotPreparationActive(): boolean;
+    scheduleExternalAssociatedAssets(asset: Asset | VirtualAsset): boolean;
+    private importAssociated;
+    private scheduleExternalDependent;
     get assetProgressInfo(): {
         current: number;
         total: number;
@@ -1432,7 +1442,10 @@ export declare class AssetDB extends EventEmitter {
     uuidToPath(uuid: string): string | null;
     getAsset(uuid: string): VirtualAsset | null;
     reimport(fileOrUUID: string): Promise<VirtualAsset | null>;
+    retireRemovedAsset(asset: Asset): Promise<void>;
     refresh(path: string, options?: AssetDBRefreshOptions): Promise<number>;
+    prepareExternalSnapshot(input: ExternalSnapshotInput): Promise<ExternalSnapshotReceipt>;
+    private _prepareExternalSnapshot;
     private _replaceUUID;
     private _updateAssetPathCase;
     private _checkAssetsStatSync;
@@ -2009,6 +2022,12 @@ export declare namespace ConfigInterface {
 }
 export declare type ConfigType = 'options' | 'overwrite';
 export declare type ConstantTypeName = 'boolean' | 'number';
+export declare interface ConsumedAssetInput {
+    sourceSha256?: string;
+    metaSha256: string;
+    environmentDigest: string;
+    registrationOnly: boolean;
+}
 export declare interface Context {
     mode?: string;
     platform?: string;
@@ -2182,6 +2201,35 @@ export declare type ExternalOption =
 	| string
 	| RegExp
 	| ((source: string, importer: string | undefined, isResolved: boolean) => boolean | null | void);
+export declare interface ExternalSnapshotEntry {
+    path: string;
+    kind: 'file' | 'directory';
+    sha256?: string;
+    size?: number;
+}
+export declare interface ExternalSnapshotInput {
+    schemaVersion: 1;
+    projectRoot: string;
+    environmentDigest: string;
+    expectedSnapshotDigest: string;
+    entries: ExternalSnapshotEntry[];
+    allowedGeneratedMetadataPaths?: string[];
+}
+export declare interface ExternalSnapshotReceipt {
+    snapshotDigest: string;
+    inputSnapshotDigest: string;
+    generation: number;
+    verifiedAssetCount: number;
+    counts: {
+        added: number;
+        changed: number;
+        moved: number;
+        removed: number;
+        unchanged: number;
+    };
+    scriptCompilation: 'not-performed';
+    scriptRegistrationCount: number;
+}
 export declare interface Feature {
     modules: string[];
     intrinsicFlags?: Record<string, unknown>;
@@ -3523,6 +3571,8 @@ export declare class InfoManager {
     add(path: string, mtimeMs: number, uuid?: string): void;
     remove(path: string): void;
     get(path: string): SimpleInfo;
+    setConsumed(path: string, consumed: ConsumedAssetInput): void;
+    invalidateConsumed(path: string): void;
     private addMissing;
     getMissingInfo(uuid: string): MissingAssetInfo;
     updatePathCase(previousPath: string, nextPath: string): void;
@@ -3989,9 +4039,9 @@ export declare type ISupportCreateCCType =
 | 'cc.PhysicsMaterial'
 | 'cc.LabelAtlas'
 | 'cc.RenderTexture'
-| 'cc.AnimationGraph'
+| 'cc.animation.AnimationGraph'
 | 'cc.AnimationMask'
-| 'cc.AnimationGraphVariant';
+| 'cc.animation.AnimationGraphVariant';
 export declare type ISupportCreateType = typeof SUPPORT_CREATE_TYPES[number];
 export declare interface ISupportFormat {
     rgb: ITextureCompressType[];
@@ -4200,9 +4250,13 @@ export declare class MetaManager {
     path2meta: {
         [index: string]: MetaInfo;
     };
+    strictExternalSnapshot: boolean;
+    strictExternalGeneratedMetadata: Set<string>;
     private console;
     constructor(customConsole: CustomConsole);
     destroy(): void;
+    replaceFromDisk(path: string): MetaInfo;
+    forget(path: string): void;
     read(path: string): boolean | undefined;
     write(path: string, options?: IAssetWriteFileOptions): Promise<false | undefined>;
     remove(path: string, options?: IAssetDeleteOptions): Promise<void>;
@@ -5210,6 +5264,7 @@ export declare type ShouldTransformCachedModuleHook = (
 export declare interface SimpleInfo {
     time: number;
     uuid?: string;
+    consumed?: ConsumedAssetInput;
 }
 export declare interface SimplifyOptions {
     targetRatio?: number;
@@ -7559,9 +7614,9 @@ export declare type ISupportCreateCCType =
 | 'cc.PhysicsMaterial'
 | 'cc.LabelAtlas'
 | 'cc.RenderTexture'
-| 'cc.AnimationGraph'
+| 'cc.animation.AnimationGraph'
 | 'cc.AnimationMask'
-| 'cc.AnimationGraphVariant';
+| 'cc.animation.AnimationGraphVariant';
 export declare type ISupportCreateType = typeof SUPPORT_CREATE_TYPES[number];
 export declare interface ITargetOverrideInfo {
     source: string;
@@ -10098,9 +10153,9 @@ export declare type ISupportCreateCCType =
 | 'cc.PhysicsMaterial'
 | 'cc.LabelAtlas'
 | 'cc.RenderTexture'
-| 'cc.AnimationGraph'
+| 'cc.animation.AnimationGraph'
 | 'cc.AnimationMask'
-| 'cc.AnimationGraphVariant';
+| 'cc.animation.AnimationGraphVariant';
 export declare type ISupportCreateType = typeof SUPPORT_CREATE_TYPES[number];
 export declare interface IUerDataConfigItem {
     key?: string;

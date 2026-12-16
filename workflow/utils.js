@@ -1,7 +1,7 @@
 /**
  * Note: Do not use non-native nodejs modules here
  */
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -54,16 +54,6 @@ async function runCommand(cmd, args = [], opts = {}) {
         });
         child.on('error', reject);
     });
-}
-
-/**
- * Execute Tsc command
- * @param sourceDir
- */
-function runTscCommand(sourceDir) {
-    const binDir = path.join(__dirname, '../node_modules', '.bin');
-    const cmd = path.join(binDir, process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
-    spawnSync(cmd, { cwd: sourceDir, shell: true, stdio: 'inherit' });
 }
 
 /**
@@ -285,7 +275,6 @@ function formatBytes(bytes) {
 
 module.exports = {
     runCommand,
-    runTscCommand,
     logTitle,
     hasDevelopmentEnvironment,
     create7ZipArchive,

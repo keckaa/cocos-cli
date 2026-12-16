@@ -40,8 +40,7 @@ For native development, please refer to the [Native Development Setup Guide](htt
    npm run init
    npm install
    npm run resolve-engine
-   npm run build
-   npm link
+   npm link --ignore-scripts
    ```
 
    `npm run resolve-engine` reads the 3.8.8 JavaScript engine selected in the local Cocos Creator settings and writes it to `engine` in `config.local.json`. If that directory is a git repository, it then runs `git pull --ff-only` and finishes only after the pull returns.
@@ -54,14 +53,15 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    Run `cocos engine-prepare --project "<project path>" --json` to prepare the custom engine on demand. The same optional project and `--all` apply. Only verified results exit 0. The `action` field reports `reuse`, `incremental` or `rebuild`. Unverified local builds are preserved and return a nonzero exit code. To establish a new record, save your debugging changes, stop any concurrent Creator compilation and explicitly run `npm run compiler:engine`.
 
+   The daily `npm run build` command delegates to `npm run compile` for the CLI, preview, platform resources and service manifest. A default `npm install` already runs this build. Use `npm run generate:dts:ci` separately for type package checks. Run `npm run generate:dts` to intentionally update API snapshots and review the diff before committing.
+
 3. **Update**
 
    ```bash
-   git pull
+   git pull --ff-only
    npm install
    npm run resolve-engine
-   npm run build
-   npm link
+   npm link --ignore-scripts
    ```
 
 ## 🚀 Quick Start

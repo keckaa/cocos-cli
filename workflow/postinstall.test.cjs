@@ -84,6 +84,16 @@ test('shared CI setup prepares dependencies and tools before exactly one explici
     assert.ok(!builds[0].env?.COCOS_SKIP_POSTINSTALL_BUILD);
 });
 
+test('daily builds use the runtime compiler and leave API snapshots to explicit DTS tasks', () => {
+    const { scripts } = require('../package.json');
+    assert.equal(scripts.build, 'npm run compile');
+    assert.equal(scripts.postbuild, undefined);
+    assert.doesNotMatch(scripts.compile, /generate:dts|jest/);
+    assert.match(scripts.postcompile, /write-service-build/);
+    assert.match(scripts['generate:dts'], /dts-snapshot -u/);
+    assert.doesNotMatch(scripts['generate:dts:ci'], /-u\b/);
+});
+
 test('DTS publishing reuses the installation from shared setup', () => {
     const workflow = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/workflows/publish-dts.yml'), 'utf8'));
     const steps = workflow.jobs.publish.steps;

@@ -40,8 +40,7 @@
    npm run init
    npm install
    npm run resolve-engine
-   npm run build
-   npm link
+   npm link --ignore-scripts
    ```
 
    `npm run resolve-engine` 读取本机 Cocos Creator 当前选中的 3.8.8 JavaScript 引擎，写入 `config.local.json` 的 `engine`。若该目录是 git 仓库，再执行 `git pull --ff-only`，拉取结束后命令才结束。
@@ -54,14 +53,15 @@
 
    运行 `cocos engine-prepare --project "<工程目录>" --json` 按需准备自定义引擎，同样支持省略工程和添加 `--all`。仅在验证通过时返回 0，`action` 为 `reuse`、`incremental` 或 `rebuild`。已有本地编译产物无法核实时会保留现场并返回非零。需要重新建立记录时，先保存调试改动、停止 Creator 编译，再显式运行 `npm run compiler:engine`。详见[编译与加载](src/core/engine/readme.md)。
 
+   日常 `npm run build` 复用 `npm run compile`，包含 CLI、预览、平台资源和服务清单。默认 `npm install` 已执行该构建。仅在验证或发布类型包时另行执行 `npm run generate:dts:ci`。确认需要更新 API 快照时运行 `npm run generate:dts`，审查差异后再提交。
+
 3. **更新**
 
    ```bash
-   git pull
+   git pull --ff-only
    npm install
    npm run resolve-engine
-   npm run build
-   npm link
+   npm link --ignore-scripts
    ```
 
 ## 🚀 快速开始

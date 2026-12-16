@@ -1,5 +1,6 @@
 const fse = require('fs-extra');
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 const utils = require('./utils');
 
 if (!utils.hasDevelopmentEnvironment()) return;
@@ -89,9 +90,8 @@ ${fse.readFileSync(ccTemplatePath)}\n
     }
     console.log('cc-module prepared for npm installation');
 
-    const sourceDir = path.join(__dirname, '../packages/cc-module');
-    utils.runTscCommand(sourceDir);
-    console.log('tsc', sourceDir);
+    // 与主构建共享 tsc -b 的增量记录。直接调用 Node，让带空格的路径和失败退出码原样传递。
+    execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-b', ccModuleDir], { stdio: 'inherit' });
 
     console.timeEnd('Bundle node_modules/cc');
 })();

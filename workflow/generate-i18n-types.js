@@ -78,7 +78,6 @@ function generateI18nTypes() {
   }
   
   let typeDefinition = `// Auto-generated i18n types for Node.js - DO NOT EDIT MANUALLY
-// Generated at: ${new Date().toISOString()}
 
 export interface I18nResources {\n`;
 

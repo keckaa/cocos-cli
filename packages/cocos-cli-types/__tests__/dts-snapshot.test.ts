@@ -32,7 +32,7 @@ describe('DTS API compatibility', () => {
             const filePath = path.join(dtsRoot, file);
             if (!fs.existsSync(filePath)) {
                 throw new Error(
-                    `${file} not found. Run "npm run build" first to generate .d.ts files.`,
+                    `${file} not found. Run "npm run build" and "npm run generate:dts:ci" first.`,
                 );
             }
             const content = stripComments(fs.readFileSync(filePath, 'utf-8'));
