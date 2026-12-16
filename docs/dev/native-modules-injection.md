@@ -14,7 +14,7 @@ host's Electron version, causing load failures.
 
 ## Mechanism
 
-Via patch-package patches (`patches/gl+9.0.0-rc.10.patch`, `patches/sharp+0.32.6.patch`),
+Via patch-package patches (`patches/gl+10.0.0-rc.2.patch`, `patches/sharp+0.32.6.patch`),
 the gl / sharp native binding loaders read environment variables. When an env var is
 set, the `.node` file at the specified path is loaded; otherwise the bundled default
 binary is used. **When unset, behavior is identical to before.**
@@ -51,7 +51,11 @@ to set the env vars on the main process to cover the whole chain.
 
 ## Patch Maintenance
 
-- Patch files: `patches/gl+9.0.0-rc.10.patch`, `patches/sharp+0.32.6.patch`
+Use the same gl version for the host binding and JS loader. Keep the matching ANGLE
+libraries beside `webgl.node`. gl 10 already reads typed array views via
+`ArrayBuffer::Data()`, so only the loader needs patching for Electron.
+
+- Patch files: `patches/gl+10.0.0-rc.2.patch`, `patches/sharp+0.32.6.patch`
 - Apply/rebuild: `npm run rebuild` (runs patch-package + @electron/rebuild)
 - Apply manually: `npx patch-package`
 - Regenerate patches (after modifying node_modules):

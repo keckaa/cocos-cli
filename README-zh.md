@@ -17,10 +17,10 @@
 
 ## 📋 环境要求
 
-- Node.js 22.17.0
+- Node.js >= 22.17.0
 - Git
-- Visual Studio with C++ build tools (Windows 系统)
-- Xcode (macOS 系统)
+
+Windows x64 和 macOS 12+（Intel、Apple Silicon）使用 Node.js 22、24、26 时，`gl` 默认下载匹配的预编译包。无需全局安装 `node-gyp`。若缺少匹配包或下载失败，npm 会尝试本机编译，此时需要 Python 和 Windows 的 Visual Studio C++ 构建工具或 macOS 的 Xcode 命令行工具。
 
 原生开发请参考 [原生开发环境搭建指南](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) 获取详细的搭建说明。
 
@@ -36,7 +36,6 @@
 2. **安装依赖并链接到全局**
 
    ```bash
-   npm install -g node-gyp
    npm run init
    npm install
    npm run resolve-engine

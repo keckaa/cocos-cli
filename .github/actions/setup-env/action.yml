@@ -27,10 +27,6 @@ runs:
         path: static/tools
         key: tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.MINIMAL_DOWNLOAD_TOOLS || 'false' }}-${{ hashFiles('workflow/download-tools.js') }}
 
-    - name: Install node-gyp
-      shell: bash
-      run: npm i -g node-gyp
-
     - name: Init
       shell: bash
       run: npm run init

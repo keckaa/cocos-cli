@@ -17,10 +17,10 @@
 
 ## 📋 Prerequisites
 
-- Node.js 22.17.0
+- Node.js >= 22.17.0
 - Git
-- Visual Studio with C++ build tools (for Windows)
-- Xcode (for macOS)
+
+On Windows x64 and macOS 12+ (Intel and Apple Silicon), `gl` downloads prebuilt binaries for Node.js 22, 24 and 26. No global `node-gyp` installation is needed. If no matching binary is available or the download fails, building from source requires Python and Visual Studio C++ Build Tools on Windows or Xcode Command Line Tools on macOS.
 
 For native development, please refer to the [Native Development Setup Guide](https://docs.cocos.com/creator/3.8/manual/en/editor/publish/setup-native-development.html) for detailed setup instructions.
 
@@ -36,7 +36,6 @@ For native development, please refer to the [Native Development Setup Guide](htt
 2. **Install, resolve the local engine, and link globally**
 
    ```bash
-   npm install -g node-gyp
    npm run init
    npm install
    npm run resolve-engine

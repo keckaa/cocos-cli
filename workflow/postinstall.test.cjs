@@ -70,6 +70,12 @@ test('non-development installations remain a no-op', async () => {
     assert.deepEqual(await runPostinstall({ COCOS_SKIP_POSTINSTALL_BUILD: 'true' }, false), []);
 });
 
+test('installed native bindings load in Node without a display', () => {
+    // Loading the bindings checks ABI and shared libraries without asking a GPU for a context.
+    assert.equal(typeof require('gl'), 'function');
+    assert.ok(require('sharp').versions.vips);
+});
+
 test('shared CI setup prepares dependencies and tools before exactly one explicit build', async () => {
     const action = yaml.load(fs.readFileSync(path.join(__dirname, '../.github/actions/setup-env/action.yml'), 'utf8'));
     const steps = action.runs.steps;

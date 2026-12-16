@@ -1,0 +1,14 @@
+diff --git a/node_modules/gl/src/javascript/native-gl.js b/node_modules/gl/src/javascript/native-gl.js
+--- a/node_modules/gl/src/javascript/native-gl.js
++++ b/node_modules/gl/src/javascript/native-gl.js
+@@ -1,4 +1,9 @@
+ const util = require('util')
+-const NativeWebGL = require('bindings')('webgl')
++// Allow overriding the native .node binding via env var (used when the host electron ABI differs from the default node ABI)
++const nativeWebglPath = process.env.COCOS_CLI_GL_NODE;
++if (nativeWebglPath) {
++  console.log(`[cocos-cli] gl: loading native binding from COCOS_CLI_GL_NODE=${nativeWebglPath}`);
++}
++const NativeWebGL = nativeWebglPath ? require(nativeWebglPath) : require('bindings')('webgl')
+ const { WebGLRenderingContext: NativeWebGLRenderingContext } = NativeWebGL
+ process.on('exit', NativeWebGL.cleanup)
