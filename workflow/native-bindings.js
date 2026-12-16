@@ -30,7 +30,7 @@ async function ensureNativeBindings() {
     if (process.versions.electron || (env.npm_config_runtime && env.npm_config_runtime !== 'node') ||
         (env.npm_config_arch && env.npm_config_arch !== process.arch) ||
         (env.npm_config_platform && env.npm_config_platform !== process.platform) ||
-        (env.npm_config_target && env.npm_config_target !== process.versions.node)) return;
+        (env.npm_config_target && env.npm_config_target.replace(/^v/, '') !== process.versions.node)) return;
 
     const broken = modules.filter(name => !env[`COCOS_CLI_${name.toUpperCase()}_NODE`] && !probe(name));
     if (!broken.length) return;

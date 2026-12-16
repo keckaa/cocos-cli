@@ -39,10 +39,12 @@ For native development, please refer to the [Native Development Setup Guide](htt
 
    ```bash
    npm run init
-   npm install
+   npm install --include=dev --include=optional
    npm run resolve-engine
    npm link --ignore-scripts
    ```
+
+   Source builds need development dependencies and optional packages for the current platform. `install:engine` uses `--production=false` so that the nested Xcode tool retains its production-only install. Passing `--include=dev` to the engine would override that choice. For npm 12, review the root `package.json` allowScripts entries and their install scripts when updating the locked versions of `gl`, `sharp` or macOS ffprobe packages.
 
    Manager runs `npm run init:ensure` during installation and updates. Use it to retry an interrupted setup. It clones missing build dependencies from `repo.json`, preserves existing checkouts and runs `npm run install:engine` when declarations or the native pack tool are missing. The original `npm run init` still forcibly updates dependency checkouts.
 

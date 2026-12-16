@@ -13,6 +13,12 @@
     "bin": {
         "cocos": "./dist/cli.js"
     },
+    "allowScripts": {
+        "gl@10.0.0-rc.2": true,
+        "sharp@0.32.6": true,
+        "@ffprobe-installer/darwin-arm64@5.0.1": true,
+        "@ffprobe-installer/darwin-x64@5.0.0": true
+    },
     "scripts": {
         "init": "node workflow/init.js",
         "init:ensure": "node workflow/init.js --ensure",
@@ -35,7 +41,7 @@
         "generate:mcp-types": "node --max-old-space-size=4096 node_modules/tsx/dist/cli.mjs e2e/scripts/generate-mcp-types.ts",
         "generate:dts": "node --max-old-space-size=8192 node_modules/tsx/dist/cli.mjs workflow/generate-dts.ts && npx jest --roots packages/cocos-cli-types --testPathPattern dts-snapshot -u",
         "generate:dts:ci": "node --max-old-space-size=8192 node_modules/tsx/dist/cli.mjs workflow/generate-dts.ts",
-        "install:engine": "cd ./packages/engine && npm i",
+        "install:engine": "cd ./packages/engine && npm i --production=false --include=optional",
         "compiler": "npm install",
         "compiler:engine": "node workflow/compiler-engine.js",
         "build:cc-module": "node workflow/build-cc-module.js",

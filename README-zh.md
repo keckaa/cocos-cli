@@ -39,10 +39,12 @@ Windows x64 和 macOS 12+（Intel、Apple Silicon）使用 Node.js 22、24、26 
 
    ```bash
    npm run init
-   npm install
+   npm install --include=dev --include=optional
    npm run resolve-engine
    npm link --ignore-scripts
    ```
+
+   源码构建需要开发依赖和当前平台的可选包。`install:engine` 使用 `--production=false` 将开发依赖限定在构建引擎本身，避免 `--include=dev` 传给内部仅需生产依赖的 Xcode 工具。npm 12 使用根目录 `package.json` 的 `allowScripts`，升级 `gl`、`sharp` 或 macOS 的 ffprobe 包时请一并审核安装脚本和锁定版本。
 
    Manager 安装或更新使用 `npm run init:ensure`。首次初始化中断时也可以用它重试。命令按 `repo.json` 补齐缺失的构建依赖仓库，已有仓库保留本地改动。构建引擎的声明或原生打包工具缺失时会重新执行 `npm run install:engine`。原有 `npm run init` 仍会强制更新依赖仓库，不能用于保留开发改动的重试。
 

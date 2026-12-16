@@ -8,6 +8,31 @@ const UpdateRepo = require('./update-repo');
 const { ensureDependencies } = require('./init');
 const utils = require('./utils');
 
+test('engine install includes its build tools while nested production installs stay production-only', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '引擎 构建-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const engine = path.join(root, 'packages/engine');
+    const leaf = path.join(engine, 'leaf');
+    const write = (dir, pkg) => {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '1.0.0', ...pkg }));
+    };
+    write(root, { name: 'test', scripts: { 'install:engine': require('../package.json').scripts['install:engine'] } });
+    write(engine, { name: 'engine', devDependencies: { compiler: 'file:./compiler' },
+        scripts: { postinstall: 'cd leaf && npm install --production' } });
+    write(path.join(engine, 'compiler'), { name: 'compiler' });
+    write(leaf, { name: 'leaf', devDependencies: { tests: 'file:./tests' }, dependencies: { tool: 'file:./tool' } });
+    for (const name of ['tests', 'tool']) write(path.join(leaf, name), { name });
+    execFileSync('npm', ['run', 'install:engine'], {
+        cwd: root, shell: process.platform === 'win32', stdio: 'pipe',
+        env: { ...process.env, NODE_ENV: 'production', npm_config_omit: 'dev',
+            npm_config_offline: 'true', npm_config_audit: 'false', npm_config_userconfig: path.join(root, '.npmrc') },
+    });
+    assert.ok(fs.existsSync(path.join(engine, 'node_modules/compiler/package.json')));
+    assert.ok(fs.existsSync(path.join(leaf, 'node_modules/tool/package.json')));
+    assert.ok(!fs.existsSync(path.join(leaf, 'node_modules/tests')));
+});
+
 test('ensure resumes missing checkouts and unfinished engine install without resetting local edits', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), '安装 重试-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));

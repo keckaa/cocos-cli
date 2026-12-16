@@ -5,6 +5,15 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+test('npm allows install scripts for the locked native bindings and macOS ffprobe binaries', () => {
+    const { allowScripts } = require('../package.json');
+    const { packages } = require('../package-lock.json');
+    for (const name of ['gl', 'sharp', '@ffprobe-installer/darwin-arm64', '@ffprobe-installer/darwin-x64']) {
+        const key = name + '@' + packages['node_modules/' + name].version;
+        assert.equal(allowScripts[key], true, key);
+    }
+});
+
 // Exercise the real child probes and npm invocation without touching installed packages.
 function fixture(t) {
     const root = fs.mkdtempSync(join(tmpdir(), '原生 模块 & '));
@@ -95,11 +104,22 @@ test('ordinary JS failures do not trigger rebuilds or native cache cleanup', t =
     assert.equal(read('cleaned'), '');
 });
 
+test('matching Node targets with and without the version prefix still check both modules', t => {
+    const { run, read } = fixture(t);
+    for (const target of [process.versions.node, process.version]) {
+        assert.equal(run({ npm_config_target: target, npm_config_runtime: 'node',
+            npm_config_platform: process.platform, npm_config_arch: process.arch }).status, 0);
+    }
+    assert.equal(read('loads'), 'gl sharp gl sharp');
+});
+
 test('cross-builds and host-injected bindings are left to the host', t => {
     const { run, read, write } = fixture(t);
     write('sharp.js', missingSharp);
     assert.equal(run({ npm_config_runtime: 'electron' }).status, 0);
     assert.equal(run({ npm_config_arch: 'other' }).status, 0);
+    assert.equal(run({ npm_config_platform: 'other' }).status, 0);
+    assert.equal(run({ npm_config_target: '12.0.0' }).status, 0);
     assert.equal(run({ COCOS_CLI_SHARP_NODE: 'host.node' }).status, 0);
     assert.equal(read('loads'), 'gl');
     assert.equal(read('calls'), '');
