@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { runCommand } = require('./utils');
 
 /**
  * 下载引擎工作流
@@ -178,17 +179,11 @@ class UpdateRepo {
             // 克隆仓库
             console.log(`开始克隆仓库: ${key}`);
 
-            // 切换到指定分支或标签
-            if (branch) {
-                console.log(`clone branch: ${branch}`);
-                this.execCommand(`git clone -b ${branch} ${repo} ${targetDir}`);
-            } else if (tag) {
-                console.log(`clone tag: ${tag}`);
-                this.execCommand(`git clone -b ${tag} --depth 1 ${repo} ${targetDir}`);
-            } else {
-                console.log('clone default branch');
-                this.execCommand(`git clone ${repo} ${targetDir}`);
-            }
+            const args = ['clone'];
+            if (branch) args.push('-b', branch);
+            else if (tag) args.push('-b', tag, '--depth', '1');
+            // 用户目录可能含空格或 shell 元字符，Git 直接接收完整的路径参数。
+            await runCommand('git', [...args, '--', repo, targetDir], { shell: false });
 
             console.log(`仓库 ${key} 克隆完成`);
             return true;
