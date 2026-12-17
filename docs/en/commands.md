@@ -73,7 +73,7 @@ cocos start-mcp-server --project <project-path> [options]
 
 **Optional Parameters:**
 
-- `-p, --port <number>` - MCP server port number (default: 3000)
+- `-p, --port <number>` - Fixed MCP server port (default 9527). Match `mcpServers.cocos.url` in the project root `.mcp.json`. A busy port fails startup. Preview still tries other ports.
 
 **Examples:**
 

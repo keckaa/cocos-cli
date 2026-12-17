@@ -14,10 +14,10 @@ export class McpServerCommand extends BaseCommand {
             .action(async (options: any) => {
                 try {
                     const resolvedPath = this.validateProjectPath(options.project);
-                    const port = parseInt(options.port, 10);
+                    const port = Number(options.port);
 
                     // 验证端口号
-                    if (isNaN(port) || port < 1 || port > 65535) {
+                    if (!/^\d+$/.test(options.port) || port < 1 || port > 65535) {
                         console.error(chalk.red('Error: Invalid port number. Port must be between 1 and 65535.'));
                         process.exit(1);
                     }

@@ -16,7 +16,7 @@ export async function startServer(folder: string, port?: number) {
     const startingEngineDigest = engineSourceDigest(GlobalPaths.enginePath);
     const startingFiles = editorFilesDigest(GlobalPaths.enginePath);
     const cocosAPI = await CocosAPI.create();
-    await cocosAPI.startup(folder, port);
+    await cocosAPI.startupMcpServer(folder, port);
     const { Engine } = await import('../core/engine');
     const engine = Engine.getInfo();
     if (engineSourceDigest(engine.typescript.path) !== startingEngineDigest || editorFilesDigest(engine.typescript.path) !== startingFiles) {

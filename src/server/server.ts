@@ -12,6 +12,8 @@ import { cors } from './utils/cors';
 import path from 'path';
 import { IMiddlewareContribution } from './interfaces';
 
+export type PortMode = 'preferred' | 'fixed';
+
 interface ServerOptions {
     port: number,// 端口
     host?: string,// 绑定/对外地址(ip 或 host);省略则绑定所有网卡
@@ -49,14 +51,19 @@ export class ServerService {
         return this._port;
     }
 
-    async start(port?: number, host?: string) {
+    async start(port?: number, host?: string, mode: PortMode = 'preferred') {
         console.log('🚀 开始启动服务器...');
         this.init();
         if (host) {
             this._host = host;
         }
-        const preferredPort = await getAvailablePort(port || this._port);
-        const { server, port: actualPort } = await this.createServerWithRetry(preferredPort, host);
+        // 固定端口直接监听，避免探测后端口被抢占，也不允许切换端口。
+        if (mode === 'preferred') {
+            port = await getAvailablePort(port || this._port);
+        } else if (port === undefined || !Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new RangeError('Invalid MCP port');
+        }
+        const { server, port: actualPort } = await this.createServerWithRetry(port, host, mode);
         this._port = actualPort;
         this.server = server;
         socketService.startup(this.server);
@@ -137,7 +144,7 @@ export class ServerService {
         });
     }
 
-    private async createServerWithRetry(port: number, host?: string): Promise<{ server: HTTPServer | HTTPSServer; port: number }> {
+    private async createServerWithRetry(port: number, host: string | undefined, mode: PortMode): Promise<{ server: HTTPServer | HTTPSServer; port: number }> {
         try {
             const server = await this.createServer({
                 port,
@@ -149,8 +156,8 @@ export class ServerService {
             }, this.app);
             return { server, port };
         } catch (err: any) {
-            if (err.code === 'EADDRINUSE') {
-                return this.createServerWithRetry(port + 1, host);
+            if (mode === 'preferred' && err.code === 'EADDRINUSE') {
+                return this.createServerWithRetry(port + 1, host, mode);
             }
             throw err;
         }

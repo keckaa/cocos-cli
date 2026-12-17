@@ -1,14 +1,14 @@
-import { serverService } from './server';
+import { serverService, type PortMode } from './server';
 import { IMiddlewareContribution } from './interfaces';
 
 /**
  * 启动服务器
  */
-export async function startServer(port?: number, host?: string): Promise<void> {
+export async function startServer(port?: number, host?: string, mode: PortMode = 'preferred'): Promise<void> {
     try {
-        serverService.init();
-        await serverService.start(port, host);
+        await serverService.start(port, host, mode);
     } catch (error) {
+        if (mode === 'fixed') throw error;
         console.error(error);
     }
 }

@@ -73,7 +73,7 @@ cocos start-mcp-server --project <project-path> [options]
 
 **可选参数:**
 
-- `-p, --port <number>` - MCP 服务器端口号 (默认: 3000)
+- `-p, --port <number>` - MCP 服务器固定端口（默认 9527）。请与工程根目录 `.mcp.json` 的 `mcpServers.cocos.url` 保持一致。端口被占用时启动失败，预览服务仍会自动尝试其他端口。
 
 **示例:**
 

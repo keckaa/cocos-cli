@@ -1,3 +1,4 @@
+import type { PortMode } from '../server/server';
 import { join } from 'path';
 import { BuildExitCode, IBuildCommandOption, Platform } from './builder/@types/protected';
 import utils from './base/utils';
@@ -81,9 +82,9 @@ export default class Launcher {
     /**
      * 启动项目
      */
-    async startup(port?: number) {
+    async startup(port?: number, mode: PortMode = 'preferred') {
         await this.import();
-        await startServer(port);
+        await startServer(port, undefined, mode);
         // 初始化构建
         const { init: initBuilder } = await import('./builder');
         await initBuilder();

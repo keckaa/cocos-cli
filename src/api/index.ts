@@ -1,3 +1,4 @@
+import type { PortMode } from '../server/server';
 import type { EngineApi } from '../api/engine/engine';
 import type { ProjectApi } from '../api/project/project';
 import type { AssetsApi } from '../api/assets/assets';
@@ -54,16 +55,20 @@ export class CocosAPI {
      * @param port 
      */
     public startupMcpServer(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaPort) port?: TPort) {
-        this.startup(projectPath, port);
+        return this.launch(projectPath, port, port === undefined ? 'preferred' : 'fixed');
     }
 
     /**
      * 启动工程
      */
     public async startup(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaPort) port?: TPort) {
+        return this.launch(projectPath, port, 'preferred');
+    }
+
+    private async launch(projectPath: TProjectPath, port: TPort, mode: PortMode) {
         const { default: Launcher } = await import('../core/launcher');
         const launcher = new Launcher(projectPath);
-        await launcher.startup(port);
+        await launcher.startup(port, mode);
     }
 
     /**
