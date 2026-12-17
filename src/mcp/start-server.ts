@@ -16,7 +16,7 @@ export async function startServer(folder: string, port?: number) {
     const startingEngineDigest = engineSourceDigest(GlobalPaths.enginePath);
     const startingFiles = editorFilesDigest(GlobalPaths.enginePath);
     const cocosAPI = await CocosAPI.create();
-    await cocosAPI.startupMcpServer(folder, port);
+    const sceneReady = await cocosAPI.startupMcpServer(folder, port);
     const { Engine } = await import('../core/engine');
     const engine = Engine.getInfo();
     if (engineSourceDigest(engine.typescript.path) !== startingEngineDigest || editorFilesDigest(engine.typescript.path) !== startingFiles) {
@@ -28,10 +28,16 @@ export async function startServer(folder: string, port?: number) {
         getCurrentEngineRuntime: () => projectEditorRuntime(engine.typescript.path, folder),
         engineVersion: engine.version, engineDigest: startingEngineDigest, importDefaults: assetHandlerManager.importDefaults,
         getCurrentImportDefaults: () => assetHandlerManager.importDefaults, isMutationBusy: () => assetDBManager.hasPendingManagedTasks() });
-    const middleware = new McpMiddleware(assetHandlerManager.importDefaults);
+    const { sceneWorker } = await import('../core/scene/main-process/scene-worker');
+    const middleware = new McpMiddleware(assetHandlerManager.importDefaults, sceneWorker);
     register('mcp', middleware.getMiddlewareContribution());
     const mcpUrl = `${serverService.url}/mcp`;
-    console.log(chalk.green('✓ MCP Server started successfully!'));
+    // Existing clients use this marker for the MCP transport, including asset-only workflows.
+    if (sceneReady && sceneWorker.status === 'ready') {
+        console.log(chalk.green('✓ MCP Server started successfully!'));
+    } else {
+        console.warn(chalk.yellow('MCP Server started successfully! 资源服务可用，场景功能暂不可用，请检查场景进程日志。'));
+    }
     console.log(`${chalk.blueBright(`Server is running on: `)}${chalk.underline.cyan(`${mcpUrl}`)}`);
     console.log(chalk.yellow('Press Ctrl+C to stop the server'));
 }

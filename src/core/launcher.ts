@@ -90,7 +90,7 @@ export default class Launcher {
         await initBuilder();
 
         // 启动场景进程，需要在 Builder 之后，因为服务器路由场景还没有做前缀约束匹配范围比较广
-        await startupScene(GlobalPaths.enginePath, this.projectPath);
+        return startupScene(GlobalPaths.enginePath, this.projectPath);
     }
 
     async startPreview(options: number | IPreviewStartOptions = {}) {

@@ -62,13 +62,13 @@ export class CocosAPI {
      * 启动工程
      */
     public async startup(@param(SchemaProjectPath) projectPath: TProjectPath, @param(SchemaPort) port?: TPort) {
-        return this.launch(projectPath, port, 'preferred');
+        await this.launch(projectPath, port, 'preferred');
     }
 
     private async launch(projectPath: TProjectPath, port: TPort, mode: PortMode) {
         const { default: Launcher } = await import('../core/launcher');
         const launcher = new Launcher(projectPath);
-        await launcher.startup(port, mode);
+        return launcher.startup(port, mode);
     }
 
     /**

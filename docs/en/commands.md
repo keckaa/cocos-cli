@@ -75,6 +75,10 @@ cocos start-mcp-server --project <project-path> [options]
 
 - `-p, --port <number>` - Fixed MCP server port (default 9527). Match `mcpServers.cocos.url` in the project root `.mcp.json`. A busy port fails startup. Preview still tries other ports.
 
+If the scene worker fails to start or crashes, the CLI retries up to three times at two-second intervals. Stopping cancels pending retries. On initial startup, the CLI reports MCP readiness once the worker is ready or retries are exhausted. In the latter case, it prints a warning and keeps independent tools such as asset queries available.
+
+The standalone server keeps the 405 response for `GET /mcp` and reports `ready`, `recovering`, or `unavailable` in the `X-Cocos-Scene` header. Node.js assigns each worker a loopback debugger port. Find its address in the `Debugger listening on` log entry.
+
 **Examples:**
 
 ```bash

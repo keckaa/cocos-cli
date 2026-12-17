@@ -9,7 +9,6 @@ const mockRpcStartup = jest.fn();
 const mockProviderRegistrationDispose = jest.fn();
 const mockListenModuleMessages = jest.fn();
 const mockDisposeModuleMessages = jest.fn();
-const mockGetAvailablePort = jest.fn(async (_port: number) => 9230);
 
 jest.mock('child_process', () => ({
     fork: (...args: any[]) => mockFork(...args),
@@ -19,8 +18,16 @@ jest.mock('../../../server', () => ({
     getServerUrl: jest.fn(() => 'http://localhost:7456'),
 }));
 
-jest.mock('../../../server/utils', () => ({
-    getAvailablePort: (port: number) => mockGetAvailablePort(port),
+// Jest fake timers do not intercept the native timers/promises implementation.
+jest.mock('node:timers/promises', () => ({
+    setTimeout: (ms: number, _: unknown, { signal }: { signal: AbortSignal }) =>
+        new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, ms);
+            signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+            }, { once: true });
+        }),
 }));
 
 jest.mock('../main-process/rpc', () => ({
@@ -50,12 +57,14 @@ function createEpipeError(): NodeJS.ErrnoException {
 describe('SceneWorker', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        mockGetAvailablePort.mockResolvedValue(9230);
+        jest.useFakeTimers();
         mockRpcStartup.mockReturnValue({
             dispose: mockProviderRegistrationDispose,
         });
         mockListenModuleMessages.mockResolvedValue(undefined);
     });
+
+    afterEach(() => { jest.useRealTimers(); });
 
     it('returns true when stop gets EPIPE before exit during manual shutdown', async () => {
         const worker = new SceneWorker();
@@ -98,6 +107,7 @@ describe('SceneWorker', () => {
         resolveListeners();
 
         await expect(startPromise).resolves.toBe(true);
+        expect(mockFork.mock.calls[0][2].execArgv).toEqual(['--inspect=127.0.0.1:0']);
         expect(mockRpcStartup).toHaveBeenCalledWith(process);
         expect(mockListenModuleMessages).toHaveBeenCalledTimes(1);
     });
@@ -115,5 +125,101 @@ describe('SceneWorker', () => {
         process.emit('exit', 0, null);
 
         expect(mockProviderRegistrationDispose).toHaveBeenCalledTimes(1);
+    });
+
+    function setup() {
+        const worker = new SceneWorker();
+        const restarted = jest.fn();
+        worker.on('restart', restarted);
+        mockFork.mockImplementation(() => new MockChildProcess());
+        const start = worker.start('/engine', '/project');
+        return { worker, restarted, start };
+    }
+
+    it('awaits recovery after early exits and resets the budget after readiness', async () => {
+        const { worker, restarted, start } = setup();
+        const completed = jest.fn();
+        void start.then(completed);
+        for (let n = 1; n <= 3; n++) {
+            worker.process.emit('exit', 1, null);
+            await jest.advanceTimersByTimeAsync(2000);
+            expect(mockFork).toHaveBeenCalledTimes(n + 1);
+            expect(completed).not.toHaveBeenCalled();
+        }
+        worker.process.emit('message', SceneReadyChannel);
+        await expect(start).resolves.toBe(true);
+        expect(worker.status).toBe('ready');
+        expect(restarted.mock.calls).toEqual([[true]]);
+
+        worker.process.emit('exit', null, 'SIGSEGV');
+        expect(worker.status).toBe('recovering');
+        await jest.advanceTimersByTimeAsync(2000);
+        worker.process.emit('message', SceneReadyChannel);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(worker.status).toBe('ready');
+        expect(restarted.mock.calls).toEqual([[true], [true]]);
+    });
+
+    it('reports one final failure after three retries and permits a new start', async () => {
+        const { worker, restarted, start } = setup();
+        for (let n = 0; n < 4; n++) {
+            worker.process.emit('exit', 1, null);
+            await jest.advanceTimersByTimeAsync(2000);
+        }
+        await expect(start).resolves.toBe(false);
+        expect(worker.status).toBe('unavailable');
+        expect(mockFork).toHaveBeenCalledTimes(4);
+        expect(mockProviderRegistrationDispose).toHaveBeenCalledTimes(4);
+        expect(restarted.mock.calls).toEqual([[false]]);
+        const next = worker.start('/engine', '/project');
+        worker.process.emit('message', SceneReadyChannel);
+        await expect(next).resolves.toBe(true);
+    });
+
+    it('cancels backoff on stop without reviving the old session', async () => {
+        const { worker, restarted, start } = setup();
+        worker.process.emit('exit', 1, null);
+        await jest.advanceTimersByTimeAsync(500);
+        await expect(worker.start('/engine', '/project')).resolves.toBe(false);
+        await expect(worker.stop()).resolves.toBe(true);
+        await expect(start).resolves.toBe(false);
+        const next = worker.start('/engine', '/other');
+        worker.process.emit('message', SceneReadyChannel);
+        await expect(next).resolves.toBe(true);
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(mockFork).toHaveBeenCalledTimes(2);
+        expect(restarted).not.toHaveBeenCalled();
+        expect(worker.status).toBe('ready');
+    });
+
+    it('does not restart when stopped during startup', async () => {
+        const { worker, start } = setup();
+        const child = worker.process;
+        const stop = worker.stop();
+        child.emit('exit', null, 'SIGTERM');
+        await expect(stop).resolves.toBe(true);
+        await expect(start).resolves.toBe(false);
+        await jest.advanceTimersByTimeAsync(35000);
+        expect(mockFork).toHaveBeenCalledTimes(1);
+        expect(worker.status).toBe('unavailable');
+    });
+
+    it('ignores a stale listener failure and exit after startup timed out', async () => {
+        let rejectOld!: (e: Error) => void;
+        mockListenModuleMessages.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectOld = reject; }));
+        const { worker, start } = setup();
+        const old = worker.process;
+        old.emit('message', SceneReadyChannel);
+        await jest.advanceTimersByTimeAsync(32000);
+        expect(old.kill).toHaveBeenCalledWith('SIGTERM');
+        const current = worker.process;
+        rejectOld(new Error('old registration'));
+        old.emit('exit', null, 'SIGTERM');
+        await jest.advanceTimersByTimeAsync(0);
+        expect(worker.process).toBe(current);
+        expect(mockProviderRegistrationDispose).toHaveBeenCalledTimes(1);
+        expect(mockDisposeModuleMessages).toHaveBeenCalledTimes(1);
+        current.emit('message', SceneReadyChannel);
+        await expect(start).resolves.toBe(true);
     });
 });

@@ -75,6 +75,10 @@ cocos start-mcp-server --project <project-path> [options]
 
 - `-p, --port <number>` - MCP 服务器固定端口（默认 9527）。请与工程根目录 `.mcp.json` 的 `mcpServers.cocos.url` 保持一致。端口被占用时启动失败，预览服务仍会自动尝试其他端口。
 
+场景子进程启动失败或运行中异常退出时，每隔 2 秒重试，最多重试 3 次。停止会取消待执行的重试。首次启动等待场景就绪或重试结束后才报告 MCP 服务可用。场景仍不可用时会给出警告，资源查询等独立功能仍可使用。
+
+独立服务的 `GET /mcp` 保留 405 响应，通过 `X-Cocos-Scene` 响应头报告场景状态（`ready`、`recovering` 或 `unavailable`）。每个场景进程由 Node.js 在本机回环地址分配调试端口，连接地址见日志中的 `Debugger listening on`。
+
 **示例:**
 
 ```bash

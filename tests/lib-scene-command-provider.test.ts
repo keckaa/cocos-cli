@@ -1,3 +1,8 @@
+const mockStart = jest.fn();
+jest.mock('../src/core/scene/main-process/scene-worker', () => ({
+    sceneWorker: { start: mockStart },
+}));
+
 const mockSetCommandProvider = jest.fn();
 const mockResetCommandProvider = jest.fn();
 
@@ -21,6 +26,7 @@ jest.mock('../src/global', () => ({
 
 import type { ISceneCommandProvider } from '../src/lib/scene/scene';
 import {
+    startupWorker,
     resetCommandProvider,
     setCommandProvider,
     WorkerSceneCommandProvider,
@@ -30,6 +36,11 @@ describe('Scene library command Provider entry', () => {
     beforeEach(() => {
         mockSetCommandProvider.mockReset();
         mockResetCommandProvider.mockReset();
+    });
+
+    it('rejects a failed standalone worker startup', async () => {
+        mockStart.mockResolvedValueOnce(false);
+        await expect(startupWorker('/project')).rejects.toThrow('Scene worker startup failed');
     });
 
     it('forwards the typed Provider and returns its identity-bound registration', () => {

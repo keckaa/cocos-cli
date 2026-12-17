@@ -1,3 +1,4 @@
+import type { SceneWorker } from '../core/scene/main-process/scene-worker';
 import type { IMiddlewareContribution } from '../server/interfaces';
 import { Request, Response } from 'express';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -56,7 +57,10 @@ export class McpMiddleware {
     private resourceManager: ResourceManager;
     private builderHook: BuilderHook;
 
-    constructor(importDefaults?: { schemaVersion: number; sha256: string | null }) {
+    constructor(
+        importDefaults?: { schemaVersion: number; sha256: string | null },
+        private readonly sceneWorker?: Pick<SceneWorker, 'status'>,
+    ) {
         this.builderHook = new BuilderHook();
         const preserveMeta = assetImportPreserveMetaCapability();
         const externalSnapshot = externalSnapshotService()?.capability;
@@ -397,6 +401,8 @@ export class McpMiddleware {
     }
 
     private async handleSseRequest(req: Request, res: Response): Promise<void> {
+        // Only the standalone server owns a worker. Embedded hosts can provide their own Scene RPC.
+        if (this.sceneWorker) res.set('X-Cocos-Scene', this.sceneWorker.status);
         // SSE is not supported. Return 405 Method Not Allowed to indicate that POST should be used instead.
         res.status(405).set('Allow', 'POST').send('Method Not Allowed');
     }

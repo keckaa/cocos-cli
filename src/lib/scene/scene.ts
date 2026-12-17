@@ -29,7 +29,9 @@ export async function init(): Promise<void> {
  */
 export async function startupWorker(projectPath: string): Promise<void> {
     const { sceneWorker } = await import('../../core/scene/main-process/scene-worker');
-    await sceneWorker.start(GlobalPaths.enginePath, projectPath);
+    if (!await sceneWorker.start(GlobalPaths.enginePath, projectPath)) {
+        throw new Error('Scene worker startup failed');
+    }
 }
 
 /** Installs a Scene command provider and returns an ownership-bound registration. */

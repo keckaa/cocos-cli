@@ -76,6 +76,21 @@ describe('McpMiddleware tool-call context integration', () => {
         const options = mockMcpServerConstructor.mock.calls[0][1];
         expect(options.capabilities.experimental['cocos.assetImportPreserveMeta']).toEqual({ schemaVersion: 1 });
     });
+    it('reports live scene health on GET without changing the MCP transport or embedded hosts', async () => {
+        const worker = { status: 'ready' as 'ready' | 'recovering' | 'unavailable' };
+        const res = { set: jest.fn().mockReturnThis(), status: jest.fn().mockReturnThis(), send: jest.fn() };
+        const get = new McpMiddleware(undefined, worker).getMiddlewareContribution().get![0];
+        for (const status of ['ready', 'recovering', 'unavailable', 'ready'] as const) {
+            worker.status = status;
+            await get.handler({} as any, res as any);
+            expect(res.status).toHaveBeenCalledWith(405);
+            expect(res.set).toHaveBeenCalledWith('X-Cocos-Scene', status);
+            res.set.mockClear();
+        }
+        await new McpMiddleware().getMiddlewareContribution().get![0].handler({} as any, res as any);
+        expect(res.set.mock.calls).toEqual([['Allow', 'POST']]);
+    });
+
     let debugSpy: jest.SpyInstance;
     let errorSpy: jest.SpyInstance;
 

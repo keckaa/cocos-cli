@@ -6,7 +6,7 @@ import { Rpc } from './rpc';
 import type { SceneCommandProviderRegistration } from './rpc';
 import { getServerUrl } from '../../../server';
 import { disposeModuleMessages, listenModuleMessages } from './messages';
-import { getAvailablePort } from '../../../server/utils';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface ISceneWorkerEvents {
     'restart': boolean,
@@ -26,155 +26,156 @@ export class SceneWorker {
 
     private eventEmitter = new EventEmitter();
 
-    // 重启相关属性
-    private maxRestartAttempts = 3; // 最大重启次数
-    private currentRestartCount = 0; // 当前重启次数
-    private enginePath: string = ''; // 引擎路径
-    private projectPath: string = ''; // 项目路径
-    private isRestarting = false; // 是否正在重启中
-    private isManualStop = false; // 是否手动停止
+    private readonly maxRestartAttempts = 3;
+    private session?: AbortController;
+    private ready = false;
     private commandProviderRegistration: SceneCommandProviderRegistration | null = null;
 
+    get status(): 'ready' | 'recovering' | 'unavailable' {
+        if (!this.session) return 'unavailable';
+        return this.ready ? 'ready' : 'recovering';
+    }
+
     async start(enginePath: string, projectPath: string): Promise<boolean> {
-        if (this._process) {
-            console.warn('重复启动场景进程，请 stop 进程在 start');
+        if (this.session || this._process) {
+            console.warn('场景进程已启动或正在恢复，请先停止');
             return false;
         }
+        const session = new AbortController();
+        this.session = session;
+        return this.launch(enginePath, projectPath, session, 0);
+    }
 
-        // 保存启动参数以便重启时使用
-        this.enginePath = enginePath;
-        this.projectPath = projectPath;
-
-        return new Promise(async (resolve) => {
-            let isResolved = false;
-            let startupTimer: NodeJS.Timeout | null = null;
-            let registration: SceneCommandProviderRegistration | null = null;
-
-            const cleanup = () => {
-                if (startupTimer) {
-                    clearTimeout(startupTimer);
-                    startupTimer = null;
+    // Only this loop retries. An exit before readiness settles the current
+    // attempt; an exit after readiness starts a new recovery cycle.
+    private async launch(enginePath: string, projectPath: string, session: AbortController, firstAttempt: number): Promise<boolean> {
+        const { signal } = session;
+        for (let attempt = firstAttempt; attempt <= this.maxRestartAttempts; attempt++) {
+            if (attempt > 0) {
+                console.log(`等待 2 秒后重启场景进程 (第 ${attempt}/${this.maxRestartAttempts} 次)`);
+                try {
+                    await delay(2000, undefined, { signal });
+                } catch (error) {
+                    if (!signal.aborted) throw error;
                 }
-            };
-
-            const resolveOnce = (result: boolean) => {
-                if (!isResolved) {
-                    isResolved = true;
-                    cleanup();
-                    resolve(result);
+            }
+            if (signal.aborted) return false;
+            const success = await this.startOnce(enginePath, projectPath, session);
+            if (signal.aborted) return false;
+            if (success) {
+                if (attempt > 0) {
+                    console.log('场景进程重启成功');
+                    this.emit<ISceneWorkerEvents>('restart', true);
                 }
-            };
+                return true;
+            }
+        }
+        this.session = undefined;
+        console.error('场景进程重启次数已达上限，场景功能不可用');
+        this.emit<ISceneWorkerEvents>('restart', false);
+        return false;
+    }
 
-            const releaseRegistration = () => {
-                const ownedRegistration = registration;
-                registration = null;
-                this.releaseCommandProvider(ownedRegistration);
-            };
-
+    private startOnce(enginePath: string, projectPath: string, session: AbortController): Promise<boolean> {
+        return new Promise((resolve) => {
+            let child: ChildProcess;
             try {
                 const args = [
                     `--enginePath=${enginePath}`,
                     `--projectPath=${projectPath}`,
                     `--serverURL=${getServerUrl()}`,
                 ];
-                const precessPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
-                const inspectPort = await getAvailablePort(9230);
-                console.log('--inspect= ' + inspectPort);
-                this._process = fork(precessPath, args, {
+                const processPath = path.join(__dirname, '../../../../dist/core/scene/scene-process/main.js');
+                child = fork(processPath, args, {
                     detached: false,
                     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-                    execArgv: [`--inspect=${inspectPort}`],
+                    // Bind atomically on loopback. Node prints the actual debugger URL on stderr.
+                    execArgv: ['--inspect=127.0.0.1:0'],
                 });
-
-                // 监听进程启动错误
-                const onError = (error: Error) => {
-                    console.error('场景进程启动失败:', error);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    this._process = null;
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                // 监听进程早期退出（启动失败）
-                const onEarlyExit = (code: number, signal: string | null) => {
-                    console.error(`场景进程启动时退出 code:${code}, signal:${signal}`);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    this._process = null;
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                // 监听就绪消息
-                let listenerPromise: Promise<void> | null = null;
-                const failStartup = (error: unknown) => {
-                    console.error('注册场景进程监听器失败:', error);
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                };
-
-                const onReady = (msg: any) => {
-                    if (msg === SceneReadyChannel) {
-                        console.log('Scene process start.');
-                        this._process?.off('message', onReady);
-                        this._process?.off('error', onError);
-                        this._process?.off('exit', onEarlyExit);
-                        void (listenerPromise ?? Promise.resolve()).then(
-                            () => resolveOnce(true),
-                            failStartup,
-                        );
-                    }
-                };
-
-                // 设置启动超时（30秒）
-                startupTimer = setTimeout(() => {
-                    console.error('场景进程启动超时');
-                    this._process?.off('message', onReady);
-                    this._process?.off('error', onError);
-                    this._process?.off('exit', onEarlyExit);
-                    if (this._process) {
-                        this._process.kill('SIGTERM');
-                        this._process = null;
-                    }
-                    releaseRegistration();
-                    resolveOnce(false);
-                }, 30000);
-
-                // 注册事件监听器
-                this._process.on('error', onError);
-                this._process.on('exit', onEarlyExit);
-                this._process.on('message', onReady);
-
-                // 启动RPC和注册监听器
-                registration = Rpc.startup(this._process);
-                this.commandProviderRegistration = registration;
-                listenerPromise = this.registerListener();
-                listenerPromise.catch(failStartup);
-
             } catch (error) {
                 console.error('创建场景进程失败:', error);
-                this._process = null;
-                releaseRegistration();
-                resolveOnce(false);
+                resolve(false);
+                return;
+            }
+            this._process = child;
+            const { signal } = session;
+            const timer = setTimeout(() => fail('场景进程启动超时'), 30000);
+            const finish = (success: boolean) => {
+                clearTimeout(timer);
+                child.off('message', onReady);
+                signal.removeEventListener('abort', cancel);
+                resolve(success);
+            };
+            const cancel = () => finish(false);
+            const fail = (error: unknown) => {
+                if (this._process !== child || signal.aborted || this.ready) return;
+                console.error('场景进程启动失败:', error);
+                this.releaseChild();
+                finish(false);
+                try { child.kill('SIGTERM'); } catch (err) { console.error('停止场景进程失败:', err); }
+            };
+            let listeners: Promise<void>;
+            const onReady = (msg: unknown) => {
+                if (msg !== SceneReadyChannel) return;
+                child.off('message', onReady);
+                void listeners.then(() => {
+                    if (this._process !== child || signal.aborted) return;
+                    this.ready = true;
+                    console.log('Scene process start.');
+                    finish(true);
+                }, fail);
+            };
+
+            signal.addEventListener('abort', cancel, { once: true });
+            child.on('message', onReady);
+            child.on('error', (error) => {
+                if (this.ready || signal.aborted) console.error('[Scene]', error);
+                else fail(error);
+            });
+            child.once('exit', (code, exitSignal) => {
+                if (this._process !== child) return;
+                const wasReady = this.ready;
+                this.releaseChild();
+                if (signal.aborted) return;
+                if (code !== 0 || !wasReady) {
+                    console.error(`场景进程退出 code:${code}, signal:${exitSignal}`);
+                }
+                if (!wasReady) {
+                    finish(false);
+                } else if (code !== 0) {
+                    void this.launch(enginePath, projectPath, session, 1).catch(error => {
+                        console.error('重启场景进程失败:', error);
+                    });
+                } else {
+                    this.session = undefined;
+                }
+            });
+
+            try {
+                this.commandProviderRegistration = Rpc.startup(child);
+                listeners = this.registerListener();
+                void listeners.catch(fail);
+            } catch (error) {
+                fail(error);
             }
         });
     }
 
+    private releaseChild() {
+        this.ready = false;
+        this._process = null;
+        this.releaseCommandProvider();
+        disposeModuleMessages();
+    }
+
     async stop() {
+        this.session?.abort();
+        this.session = undefined;
         const process = this._process;
         if (!process) {
-            this.releaseCommandProvider();
+            this.clear();
             return true;
         }
-        this.isManualStop = true;
         disposeModuleMessages();
         return new Promise<boolean>((resolve) => {
             let settled = false;
@@ -223,86 +224,7 @@ export class SceneWorker {
         });
     }
 
-    /**
-     * 判断是否崩溃
-     * @private
-     */
-    private isCrashExit(code: number): boolean {
-        // 如果是手动停止，不算崩溃
-        if (this.isManualStop) {
-            return false;
-        }
-        
-        // 其他非零退出码且非手动终止信号的情况，认为是崩溃
-        return code !== 0;
-    }
-
-    /**
-     * 重启场景进程
-     * @private
-     */
-    private async restart(): Promise<void> {
-        if (this.isRestarting) {
-            console.log('场景进程正在重启中，跳过重复重启');
-            return;
-        }
-
-        if (this.currentRestartCount >= this.maxRestartAttempts) {
-            console.error(`场景进程重启次数已达上限 (${this.maxRestartAttempts})，停止重启`);
-            this.emit<ISceneWorkerEvents>('restart', false);
-            return;
-        }
-
-        this.isRestarting = true;
-        this.currentRestartCount++;
-
-        console.log(`开始重启场景进程 (第 ${this.currentRestartCount}/${this.maxRestartAttempts} 次)`);
-
-        try {
-            // 清理当前进程
-            this._process = null;
-
-            // 固定重启间隔
-            const delay = 2000; // 固定2秒间隔
-            console.log(`等待 ${delay}ms 后重启...`);
-            await new Promise(resolve => setTimeout(resolve, delay));
-
-            // 重新启动进程
-            const success = await this.start(this.enginePath, this.projectPath);
-
-            if (success) {
-                console.log('场景进程重启成功');
-                
-                // 重启成功后重置重启计数
-                this.currentRestartCount = 0;
-                this.emit<ISceneWorkerEvents>('restart', true);
-            } else {
-                console.error(`场景进程重启失败 (第 ${this.currentRestartCount}/${this.maxRestartAttempts} 次)`);
-
-                // 如果达到最大重试次数，发出事件通知
-                if (this.currentRestartCount >= this.maxRestartAttempts) {
-                    console.error('已达到最大重启次数，场景进程无法恢复');
-                    this.emit<ISceneWorkerEvents>('restart', false);
-                }
-            }
-        } catch (error) {
-            console.error('场景进程重启过程中发生错误:', error);
-
-            // 发出重启错误事件
-            this.emit<ISceneWorkerEvents>('restart', false);
-
-            // 如果达到最大重试次数，停止重启
-            if (this.currentRestartCount >= this.maxRestartAttempts) {
-                console.error('重启过程中发生错误且已达到最大重试次数，停止重启');
-            }
-        } finally {
-            this.isRestarting = false;
-        }
-    }
-
     async registerListener() {
-        const registration = this.commandProviderRegistration;
-
         this.process.on('message', (msg: { type: string, event: string, args: any[] }) => {
             if (msg && msg.type === SceneProcessEventTag) {
                 this.emit(msg.event, ...msg.args);
@@ -322,52 +244,14 @@ export class SceneWorker {
             }
         });
 
-        this.process.on('error', (err) => {
-            if (err.message.startsWith('[Scene]')) {
-                console.error(err);
-            } else {
-                console.error(`[Scene] `, err);
-            }
-        });
-
-        this.process.on('exit', (code: number, signal) => {
-            this.releaseCommandProvider(registration);
-            disposeModuleMessages();
-            if (code !== 0) {
-                console.error(`场景进程退出异常 code:${code}, signal:${signal}`);
-                
-                // 判断是否为真正的崩溃（排除手动 kill 的情况）
-                const isCrash = this.isCrashExit(code);
-                
-                if (isCrash && !this.isManualStop && !this.isRestarting && this.enginePath && this.projectPath) {
-                    console.log('检测到场景进程崩溃，准备重启...');
-                    this.restart().catch(error => {
-                        console.error('重启场景进程失败:', error);
-                    });
-                } else if (this.isManualStop) {
-                    console.log('场景进程手动停止，不进行重启');
-                } else if (!isCrash) {
-                    console.log('场景进程被外部终止，不进行重启');
-                }
-            } else {
-                console.log('场景进程正常退出');
-            }
-
-            // 重置手动停止标志
-            this.isManualStop = false;
-        });
         // 监听主进程模块的事件
         await listenModuleMessages();
     }
 
     /** Releases only the provider registration acquired by the current Scene Worker. */
-    private releaseCommandProvider(
-        registration: SceneCommandProviderRegistration | null = this.commandProviderRegistration,
-    ): void {
-        if (this.commandProviderRegistration === registration) {
-            this.commandProviderRegistration = null;
-        }
-        registration?.dispose();
+    private releaseCommandProvider(): void {
+        this.commandProviderRegistration?.dispose();
+        this.commandProviderRegistration = null;
     }
 
     /**
@@ -455,16 +339,10 @@ export class SceneWorker {
         if (event) {
             this.eventEmitter.removeAllListeners(event);
         } else {
-            disposeModuleMessages();
-            this.releaseCommandProvider();
+            this.session?.abort();
+            this.session = undefined;
+            this.releaseChild();
             this.eventEmitter.removeAllListeners();
-            // 重置重启相关状态
-            this.currentRestartCount = 0;
-            this.isRestarting = false;
-            this.isManualStop = false;
-            this.enginePath = '';
-            this.projectPath = '';
-            this._process = null;
         }
     }
 }
