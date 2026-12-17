@@ -60,7 +60,7 @@ export class SceneWorker {
                 }
             }
             if (signal.aborted) return false;
-            const success = await this.startOnce(enginePath, projectPath, session);
+            const success = await this.startOnce(enginePath, projectPath, session, attempt);
             if (signal.aborted) return false;
             if (success) {
                 if (attempt > 0) {
@@ -76,8 +76,19 @@ export class SceneWorker {
         return false;
     }
 
-    private startOnce(enginePath: string, projectPath: string, session: AbortController): Promise<boolean> {
+    private startOnce(enginePath: string, projectPath: string, session: AbortController, retry: number): Promise<boolean> {
+        const started = performance.now();
+        const elapsed = () => Math.round(performance.now() - started);
+        // These run concurrently. Record both from the same origin, even on timeout.
+        let childReadyMs: number | undefined;
+        let listenersMs: number | undefined;
         return new Promise((resolve) => {
+            const complete = (success: boolean) => {
+                const result = session.signal.aborted ? 'cancelled' : success ? 'ready' : 'failed';
+                console.debug(`[Scene] retry=${retry} result=${result} childReadyMs=${childReadyMs ?? '-'} `
+                    + `listenersMs=${listenersMs ?? '-'} totalMs=${elapsed()}`);
+                resolve(success);
+            };
             let child: ChildProcess;
             try {
                 const args = [
@@ -94,7 +105,7 @@ export class SceneWorker {
                 });
             } catch (error) {
                 console.error('创建场景进程失败:', error);
-                resolve(false);
+                complete(false);
                 return;
             }
             this._process = child;
@@ -104,7 +115,7 @@ export class SceneWorker {
                 clearTimeout(timer);
                 child.off('message', onReady);
                 signal.removeEventListener('abort', cancel);
-                resolve(success);
+                complete(success);
             };
             const cancel = () => finish(false);
             const fail = (error: unknown) => {
@@ -117,6 +128,7 @@ export class SceneWorker {
             let listeners: Promise<void>;
             const onReady = (msg: unknown) => {
                 if (msg !== SceneReadyChannel) return;
+                childReadyMs = elapsed();
                 child.off('message', onReady);
                 void listeners.then(() => {
                     if (this._process !== child || signal.aborted) return;
@@ -154,7 +166,7 @@ export class SceneWorker {
             try {
                 this.commandProviderRegistration = Rpc.startup(child);
                 listeners = this.registerListener();
-                void listeners.catch(fail);
+                void listeners.then(() => { listenersMs = elapsed(); }, fail);
             } catch (error) {
                 fail(error);
             }

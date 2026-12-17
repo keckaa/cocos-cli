@@ -64,7 +64,10 @@ describe('SceneWorker', () => {
         mockListenModuleMessages.mockResolvedValue(undefined);
     });
 
-    afterEach(() => { jest.useRealTimers(); });
+    afterEach(() => {
+        jest.restoreAllMocks();
+        jest.useRealTimers();
+    });
 
     it('returns true when stop gets EPIPE before exit during manual shutdown', async () => {
         const worker = new SceneWorker();
@@ -205,12 +208,14 @@ describe('SceneWorker', () => {
     });
 
     it('ignores a stale listener failure and exit after startup timed out', async () => {
+        const debug = jest.spyOn(console, 'debug');
         let rejectOld!: (e: Error) => void;
         mockListenModuleMessages.mockReturnValueOnce(new Promise<void>((_, reject) => { rejectOld = reject; }));
         const { worker, start } = setup();
         const old = worker.process;
+        await jest.advanceTimersByTimeAsync(1000);
         old.emit('message', SceneReadyChannel);
-        await jest.advanceTimersByTimeAsync(32000);
+        await jest.advanceTimersByTimeAsync(31000);
         expect(old.kill).toHaveBeenCalledWith('SIGTERM');
         const current = worker.process;
         rejectOld(new Error('old registration'));
@@ -219,7 +224,10 @@ describe('SceneWorker', () => {
         expect(worker.process).toBe(current);
         expect(mockProviderRegistrationDispose).toHaveBeenCalledTimes(1);
         expect(mockDisposeModuleMessages).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(250);
         current.emit('message', SceneReadyChannel);
         await expect(start).resolves.toBe(true);
+        expect(debug).toHaveBeenCalledWith('[Scene] retry=0 result=failed childReadyMs=1000 listenersMs=- totalMs=30000');
+        expect(debug).toHaveBeenCalledWith('[Scene] retry=1 result=ready childReadyMs=250 listenersMs=0 totalMs=250');
     });
 });

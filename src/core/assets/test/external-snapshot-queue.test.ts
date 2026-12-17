@@ -320,6 +320,9 @@ describe('external snapshot manager boundary', () => {
         await manager.step();
         await Promise.all([resource, refresh, finishResource]);
         expect(order).toEqual(['resource-start', 'resource-end', 'refresh']);
+        const { newConsole } = require('../../base/console');
+        expect(newConsole.trackTimeStart).toHaveBeenCalledWith('asset-db:refresh-all-database');
+        expect(newConsole.trackTimeEnd).toHaveBeenCalledWith('asset-db:refresh-all-database');
         expect(manager.hasPendingManagedTasks()).toBe(false);
     });
 

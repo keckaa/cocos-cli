@@ -142,19 +142,19 @@ class AssetDBManager extends EventEmitter {
      * 启动数据库入口
      */
     async start() {
-        newConsole.trackTimeStart('assets:start-database');
-
-        if (AssetDBManager.useCache) {
-            await this._startFromCache();
-        } else {
-            // await this._start();
-            await this._startDirectly();
+        const timer = 'asset-db:start-database';
+        newConsole.trackTimeStart(timer);
+        try {
+            if (AssetDBManager.useCache) {
+                await this._startFromCache();
+            } else {
+                await this._startDirectly();
+            }
+            await afterStartDB(this.assetDBInfo);
+        } finally {
+            newConsole.trackTimeEnd(timer);
         }
-        await afterStartDB(this.assetDBInfo);
         this.ready = true;
-        newConsole.trackTimeEnd('asset-db:start-database', { output: true });
-        // 性能测试: 资源冷导入
-        newConsole.trackTimeEnd('asset-db:ready', { output: true });
         this.emit('assets:ready');
         // TODO 不是常驻模式，则无需开启，启动成功后，开始加载尚未注册的资源处理器
         // this.assetHandlerManager.activateRegisterAll();
@@ -310,6 +310,7 @@ class AssetDBManager extends EventEmitter {
      * @returns 
      */
     private async _preStartDB(db: assetdb.AssetDB) {
+        newConsole.trackTimeStart(`asset-db:worker-startup-database[${db.options.name}]`);
         const hooks: Record<string, Function> = {
             afterScan,
         };
@@ -549,7 +550,8 @@ class AssetDBManager extends EventEmitter {
 
     private async _refresh() {
         this.state = 'busy';
-        newConsole.trackTimeStart('assets:refresh-all-database');
+        const timer = 'asset-db:refresh-all-database';
+        newConsole.trackTimeStart(timer);
         try {
         for (const name in this.assetDBMap) {
             if (!this.assetDBMap[name]) {
@@ -568,9 +570,9 @@ class AssetDBManager extends EventEmitter {
             });
             console.debug(`refresh db ${name} success`);
         }
-        newConsole.trackTimeEnd('asset-db:refresh-all-database', { output: true });
         this.emit('assets:refresh-finish');
         } finally {
+            newConsole.trackTimeEnd(timer);
             this.state = 'free';
             void this.step();
         }
@@ -926,9 +928,15 @@ async function afterPreImport(db: assetdb.AssetDB) {
 }
 
 async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
-    await assetHandlerManager.compileEffect(true);
-    // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
-    await assetHandlerManager.startAutoGenEffectBin();
+    const effectTimer = 'asset-db:effect';
+    newConsole.trackTimeStart(effectTimer);
+    try {
+        await assetHandlerManager.compileEffect(true);
+        // 启动数据库后，打开 effect 导入后的自动重新生成 effect.bin 开关
+        await assetHandlerManager.startAutoGenEffectBin();
+    } finally {
+        newConsole.trackTimeEnd(effectTimer);
+    }
 
     // Sync all script assets to packer-driver after databases are started.
     //
@@ -940,7 +948,9 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
     //
     // This batch sync mirrors the Editor's fetchAll() behavior: query all cc.Script assets
     // and notify packer-driver. _prerequisiteAssetMods is a Set, so duplicates are harmless.
-    {
+    const scriptTimer = 'asset-db:scripts';
+    newConsole.trackTimeStart(scriptTimer);
+    try {
         const options: QueryAssetsOption = {
             ccType: 'cc.Script',
         };
@@ -959,6 +969,8 @@ async function afterStartDB(dbInfoMap: Record<string, IAssetDBInfo>) {
                 console.error(error);
             }
         }
+    } finally {
+        newConsole.trackTimeEnd(scriptTimer);
     }
     // 目前结构里，没有关闭数据库的逻辑
 }

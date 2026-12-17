@@ -79,6 +79,12 @@ If the scene worker fails to start or crashes, the CLI retries up to three times
 
 The standalone server keeps the 405 response for `GET /mcp` and reports `ready`, `recovering`, or `unavailable` in the `X-Cocos-Scene` header. Node.js assigns each worker a loopback debugger port. Find its address in the `Debugger listening on` log entry.
 
+For slow starts, check the project's `temp/logs/cocos.log`. Durations are in milliseconds.
+
+- `[MCP] CLI` measures process startup through the service announcement, including module loading. `[MCP] startServer` breaks down preparation, project launch (including scene retries and delays), and final verification and registration.
+- `launcher:` and `asset-db:` cover the project, engine, scripts, databases and builder. `asset-db:start-database` includes individual databases, effect processing and script registration.
+- `[Scene] retry=0` identifies the initial attempt. Each attempt measures the child ready message (`childReadyMs`) and parent listener registration (`listenersMs`) from the same start time. These durations overlap. A dash means completion was not observed by the end of that attempt. Its `totalMs` excludes the preceding retry delay.
+
 **Examples:**
 
 ```bash

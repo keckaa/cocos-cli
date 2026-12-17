@@ -20,6 +20,8 @@ jest.mock('../manager/asset-handler', () => ({
         init: jest.fn(),
         findImporter: jest.fn(),
         getDefaultImporter: jest.fn(),
+        compileEffect: jest.fn(),
+        startAutoGenEffectBin: jest.fn(),
     },
 }));
 
@@ -73,6 +75,50 @@ jest.mock('../utils', () => ({
     decidePromiseState: jest.fn(),
     PROMISE_STATE: { PENDING: 'pending' },
 }));
+
+describe('AssetDB startup timing', () => {
+    it('pairs worker timing when the database cache is missing', async () => {
+        jest.resetModules();
+        const manager = require('../manager/asset-db').default;
+        const { newConsole } = require('../../base/console');
+        manager.assetDBInfo.assets = { name: 'assets' };
+        manager._createDB = async () => ({
+            options: { name: 'assets' },
+            cachePath: '',
+            taskManager: { start: jest.fn(), waitQueue: jest.fn(), stop: jest.fn() },
+            async start({ hooks }: any) {
+                await hooks.afterPreImport();
+                hooks.afterStart();
+            },
+        });
+        await manager._startFromCache();
+        const timer = 'asset-db:worker-startup-database[assets]';
+        expect(newConsole.trackTimeStart).toHaveBeenCalledWith(timer);
+        expect(newConsole.trackTimeEnd).toHaveBeenCalledWith(timer, { output: true });
+    });
+
+    it('pairs database and post-import timings before announcing readiness', async () => {
+        jest.resetModules();
+        const manager = require('../manager/asset-db').default;
+        const { newConsole } = require('../../base/console');
+        const original = globalThis.assetQuery;
+        const onReady = jest.fn();
+        manager.once('assets:ready', onReady);
+        try {
+            globalThis.assetQuery = { queryAssetInfos: () => [] } as any;
+            await manager.start();
+            const starts = newConsole.trackTimeStart.mock.calls.map(([name]: string[]) => name);
+            const ends = newConsole.trackTimeEnd.mock.calls.map(([name]: string[]) => name);
+            expect(ends).toEqual(['asset-db:effect', 'asset-db:scripts', 'asset-db:start-database']);
+            expect(ends.sort()).toEqual(starts.sort());
+            expect(onReady).toHaveBeenCalledTimes(1);
+        } finally {
+            if (original === undefined) Reflect.deleteProperty(globalThis, 'assetQuery');
+            else globalThis.assetQuery = original;
+            jest.resetModules();
+        }
+    });
+});
 
 describe('AssetDBManager.addDB failure atomicity', () => {
     beforeEach(() => {

@@ -176,7 +176,9 @@ async function watchCollisionGroupsChange() {
  * @param projectPath 项目目录
  */
 export async function startupScene(enginePath: string, projectPath: string) {
+    const started = performance.now();
     await init();
+    console.debug(`[Scene] preview and scene setup (${Math.round(performance.now() - started)}ms)`);
     // 启动场景进程
     const { sceneWorker } = await import('./main-process/scene-worker');
     return sceneWorker.start(enginePath, projectPath);

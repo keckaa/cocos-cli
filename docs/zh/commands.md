@@ -79,6 +79,12 @@ cocos start-mcp-server --project <project-path> [options]
 
 独立服务的 `GET /mcp` 保留 405 响应，通过 `X-Cocos-Scene` 响应头报告场景状态（`ready`、`recovering` 或 `unavailable`）。每个场景进程由 Node.js 在本机回环地址分配调试端口，连接地址见日志中的 `Debugger listening on`。
 
+排查启动慢时，查看工程的 `temp/logs/cocos.log`。耗时单位为毫秒。
+
+- `[MCP] CLI` 记录进程启动到服务报告可用的耗时，其中包含模块加载。`[MCP] startServer` 细分准备、工程启动和最终校验注册。工程启动包含场景重试及等待。
+- `launcher:` 和 `asset-db:` 记录工程、引擎、脚本、资源库与构建器的耗时。`asset-db:start-database` 已包含各库启动、特效处理和脚本登记。
+- `[Scene] retry=0` 表示首次尝试。每次尝试的 `childReadyMs` 和 `listenersMs` 从同一时刻起算，分别记录收到子进程就绪消息和完成主进程监听器注册的时间，不能相加。`-` 表示尝试结束前未观察到该步骤完成。`totalMs` 不含重试前的等待。
+
 **示例:**
 
 ```bash

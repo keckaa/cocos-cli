@@ -24,6 +24,12 @@ async function startup() {
     });
 
     console.log(`[Scene] startup worker pid: ${process.pid}`);
+    let stageStart = performance.now();
+    const endStage = (name: string) => {
+        const now = performance.now();
+        console.debug(`[Scene] ${name} (${Math.round(now - stageStart)}ms)`);
+        stageStart = now;
+    };
 
     console.log(`[Scene] parse args ${process.argv}`);
     const { enginePath, projectPath, serverURL } = parseCommandLineArgs(process.argv);
@@ -37,6 +43,7 @@ async function startup() {
 
     await configurationManager.initialize(projectPath);
     await Engine.init(enginePath);
+    endStage('configuration and Engine.init');
     const libraryPath = join(projectPath, 'library');
     const assetBase = resolveSceneAssetBase(serverURL, libraryPath);
     await Engine.initEngine({
@@ -46,6 +53,7 @@ async function startup() {
         writablePath: join(projectPath, 'temp'),
         enableCustomPipeline: false,
     }, async () => {
+        endStage('engine preload');
         // 导入 service，处理装饰器，捕获开发的 api
         await import('./service');
         console.log('[Scene] import service');
@@ -56,12 +64,16 @@ async function startup() {
         (globalThis.cce as any) = {
             Script: Service.Script
         };
+        endStage('service import and RPC');
     }, async () => {
+        endStage('game.init');
         await cc.game.run();
         // 初始化 engine 服务
         const { Service } = await import('./service/core/decorator');
         await Service.Engine.init();
+        endStage('game.run and Engine service');
         await serviceManager.initAllServices();
+        endStage('initAllServices');
     });
 
     console.log('[Scene] initEngine success');

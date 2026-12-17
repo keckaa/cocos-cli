@@ -10,13 +10,16 @@ import { engineSourceDigest } from './environment-identity';
 import assetDBManager from '../core/assets/manager/asset-db';
 
 export async function startServer(folder: string, port?: number) {
+    const started = performance.now();
     const { GlobalPaths } = await import('../global');
     // Freeze source identity before Launcher can load engine modules. Verify
     // again after startup rather than assigning later disk bytes to that code.
     const startingEngineDigest = engineSourceDigest(GlobalPaths.enginePath);
     const startingFiles = editorFilesDigest(GlobalPaths.enginePath);
     const cocosAPI = await CocosAPI.create();
+    const prepared = performance.now();
     const sceneReady = await cocosAPI.startupMcpServer(folder, port);
+    const launched = performance.now();
     const { Engine } = await import('../core/engine');
     const engine = Engine.getInfo();
     if (engineSourceDigest(engine.typescript.path) !== startingEngineDigest || editorFilesDigest(engine.typescript.path) !== startingFiles) {
@@ -31,6 +34,9 @@ export async function startServer(folder: string, port?: number) {
     const { sceneWorker } = await import('../core/scene/main-process/scene-worker');
     const middleware = new McpMiddleware(assetHandlerManager.importDefaults, sceneWorker);
     register('mcp', middleware.getMiddlewareContribution());
+    const registered = performance.now();
+    console.debug(`[MCP] startServer prepareMs=${Math.round(prepared - started)} launchMs=${Math.round(launched - prepared)} `
+        + `registerMs=${Math.round(registered - launched)} totalMs=${Math.round(registered - started)}`);
     const mcpUrl = `${serverService.url}/mcp`;
     // Existing clients use this marker for the MCP transport, including asset-only workflows.
     if (sceneReady && sceneWorker.status === 'ready') {

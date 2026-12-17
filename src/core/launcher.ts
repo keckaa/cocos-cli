@@ -65,17 +65,23 @@ export default class Launcher {
             return;
         }
         this._import = true;
+        newConsole.trackTimeStart('launcher:project-engine');
         await this.init();
+        newConsole.trackTimeEnd('launcher:project-engine');
         // 在导入资源之前，初始化 scripting 模块，才能正常导入编译脚本
+        newConsole.trackTimeStart('launcher:scripting');
         const { Engine } = await import('./engine');
         await scripting.initialize(this.projectPath, GlobalPaths.enginePath, Engine.getConfig().includeModules);
 
         const { createProgrammingFacet } = await import('./scripting/programming/FacetInstance');
         await createProgrammingFacet(Engine.getInfo().typescript.path, scripting.projectPath, Engine.getConfig().includeModules);
+        newConsole.trackTimeEnd('launcher:scripting');
 
         // 启动以及初始化资源数据库
+        newConsole.trackTimeStart('asset-db:init');
         const { initAssetDB, startAssetDB } = await import('./assets');
         await initAssetDB();
+        newConsole.trackTimeEnd('asset-db:init');
         await startAssetDB();
     }
 
@@ -84,10 +90,12 @@ export default class Launcher {
      */
     async startup(port?: number, mode: PortMode = 'preferred') {
         await this.import();
+        newConsole.trackTimeStart('launcher:server-builder');
         await startServer(port, undefined, mode);
         // 初始化构建
         const { init: initBuilder } = await import('./builder');
         await initBuilder();
+        newConsole.trackTimeEnd('launcher:server-builder');
 
         // 启动场景进程，需要在 Builder 之后，因为服务器路由场景还没有做前缀约束匹配范围比较广
         return startupScene(GlobalPaths.enginePath, this.projectPath);

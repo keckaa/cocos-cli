@@ -121,6 +121,24 @@ function makeAsset(uuid: string, url: string, subAssets?: Record<string, any>, u
     };
 }
 
+describe('BundleManager progress', () => {
+    it.each([true, false])('only suppresses the nested task heartbeat for preview=%s', async (preview) => {
+        const { BundleManager } = await import('../worker/builder/asset-handler/bundle');
+        jest.useFakeTimers();
+        try {
+            const manager = await BundleManager.create({ preview, skipCompressTexture: true } as any, {} as any);
+            const updates = jest.fn();
+            manager.on('update', updates);
+            manager.updateProcess('Init bundle root assets success...');
+            jest.advanceTimersByTime(20000);
+            expect(updates).toHaveBeenCalledTimes(preview ? 1 : 3);
+            expect(updates.mock.calls[0][0]).toBe('Init bundle root assets success...');
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+});
+
 describe('BuildAssetLibrary.queryAssetsInBundle', () => {
     let buildAssetLibrary: any;
 

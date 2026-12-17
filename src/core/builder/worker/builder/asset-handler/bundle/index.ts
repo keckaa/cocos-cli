@@ -110,6 +110,11 @@ export class BundleManager extends BuildTaskBase implements IBundleManager {
 
     private constructor(options: IBuildOptionBase, imageCompressManager: TextureCompress | null, task?: IBuilder) {
         super(options.taskId!, 'Bundle Task');
+        // Preview runs only the data tasks, bypassing BundleManager.run() and
+        // its cleanup. The enclosing build task already owns the heartbeat.
+        if (task && options.preview) {
+            this.progressHeartbeatEnabled = false;
+        }
         // @ts-ignore TODO 补全 options 为 IInternalBundleBuildOptions
         this.options = options as IInternalBundleBuildOptions;
         if (imageCompressManager) {

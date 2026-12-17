@@ -24,8 +24,11 @@ export class McpServerCommand extends BaseCommand {
 
                     CommandUtils.showMcpServerInfo(resolvedPath, port);
                     // 启动 MCP 服务器
+                    const importStarted = performance.now();
                     const { startServer } = await import('../mcp/start-server');
+                    const importMs = Math.round(performance.now() - importStarted);
                     await startServer(resolvedPath, port);
+                    console.debug(`[MCP] CLI importMs=${importMs} processMs=${Math.round(process.uptime() * 1000)}`);
 
                     // 保持进程运行
                     process.stdin.resume();
