@@ -44,6 +44,7 @@ describe('资源导入以及刷新等', () => {
 
             if (flag === 1) {
                 flag = 0;
+                asset.setData('depends', []);
                 return false;
             } else if (flag === 2) {
                 flag = 0;
@@ -110,6 +111,22 @@ describe('资源导入以及刷新等', () => {
         expect(record).to.deep.equals(['a']);
         await DB.refresh(PATH.FILE);
         expect(record).to.deep.equals(['a']);
+    });
+
+    it('导入中写入依赖后失败，不提前保存新版本，重启后仍可重试', async () => {
+        await DB.stop();
+        VERSION_CODE = 1;
+        flag = 1;
+        await DB.start();
+        const { uuid, imported } = fse.readJSONSync(PATH.FILE + '.meta');
+        expect(imported).to.equal(false);
+        await DB.stop();
+        expect(fse.readJSONSync(DB.dataManager.file)[uuid].versionCode).to.equal(0);
+
+        record = [];
+        await DB.start();
+        expect(record).to.deep.equals(['a']);
+        expect(fse.readJSONSync(PATH.FILE + '.meta').imported).to.equal(true);
     });
 
     it('refresh 被更改的资源', async () => {
@@ -188,6 +205,11 @@ describe('资源导入以及刷新等', () => {
         VERSION_CODE = 2;
         await DB.start();
         expect(record.length).to.deep.equals(length);
+
+        // stop 会强制写盘，必须在运行期间检查仅版本变更触发的导入。
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const { uuid } = fse.readJSONSync(PATH.FILE + '.meta');
+        expect(fse.readJSONSync(DB.dataManager.file)[uuid].versionCode).to.equal(VERSION_CODE);
     });
 
     it('UUID 冲突的情况下，分配新的 id', async () => {

@@ -92,15 +92,14 @@ export class DataManager {
      * @param asset
      */
     update(asset: VirtualAsset) {
-        if (!this.dataMap[asset.uuid]) {
-            this.dataMap[asset.uuid] = {
-                url: asset.url,
-                value: {},
-                versionCode: asset.versionCode,
-            };
+        if (!this.has(asset)) {
+            this.empty(asset);
+            return;
         }
         this.dataMap[asset.uuid].url = asset.url;
         this.dataMap[asset.uuid].versionCode = asset.versionCode;
+        // 仅版本变化也会触发导入，且初始化记录可能已在导入期间写盘。
+        this.save();
     }
 
     /**
@@ -110,7 +109,6 @@ export class DataManager {
     setValue(asset: VirtualAsset, key: string, value: any) {
         this.update(asset);
         this.dataMap[asset.uuid].value[key] = value;
-        this.save();
     }
 
     /**

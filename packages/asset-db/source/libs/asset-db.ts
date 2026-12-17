@@ -379,9 +379,6 @@ export class AssetDB extends EventEmitter {
                 }
             }
             asset.init = true;
-            if (asset.action !== AssetActionEnum.none) {
-                this.dataManager.save();
-            }
             asset.action = AssetActionEnum.none;
             if (asset instanceof Asset) this._removedSourceAssets.delete(asset);
             return true;

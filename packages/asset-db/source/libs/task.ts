@@ -157,6 +157,15 @@ export class ImportTask extends Task {
         return dirty;
     }
 
+    private markImported(database: AssetDB, asset: VirtualAsset, importer: Importer) {
+        asset.invalid = false;
+        asset.imported = true;
+        asset.importError = null;
+        // 导入器可能在执行中通过 setData 写盘，成功后才能更新缓存版本。
+        asset.versionCode = importer.versionCode;
+        database.dataManager.update(asset);
+    }
+
     /**
      * 导入实体资源的流程
      */
@@ -218,10 +227,7 @@ export class ImportTask extends Task {
 
             // 实际导入流程
             try {
-                // if (versionContrast !== 1) {
                 asset.meta.ver = importer.version;
-                asset.versionCode = importer.versionCode;
-                // }
                 // 资源从未使用当前导入器导入过
                 asset.meta.userData = asset.meta.userData || {};
                 fillUserData(importer.name, asset.meta.userData);
@@ -253,12 +259,8 @@ export class ImportTask extends Task {
                     asset.invalid = true;
                     asset.importError = new Error(`Import asset ${asset.url} failed!`);
                 } else {
-                    asset.invalid = false;
-                    // 资源本体导入完成，更新标记数据
-                    asset.imported = true;
-                    asset.importError = null;
+                    this.markImported(database, asset, importer);
                 }
-                database.dataManager.update(asset);
 
             } catch (error) {
                 if (database.options.level >= 1) {
@@ -284,7 +286,7 @@ export class ImportTask extends Task {
         if (
             dirty
             || importer.version !== asset.meta.ver
-            || importer.versionCode !== asset.versionCode
+            || (importer.versionCode !== asset.versionCode && asset.invalid !== true)
             || (asset.meta.imported === false && asset.invalid !== true)
             || await importer.force(asset)
             // dirty 标记走过 checkDirty 方法，其实检查过
@@ -341,10 +343,7 @@ export class ImportTask extends Task {
 
             // 实际导入流程
             try {
-                // if (versionContrast !== 1) {
                 asset.meta.ver = importer.version;
-                asset.versionCode = importer.versionCode;
-                // }
                 // 资源从未使用当前导入器导入过
                 asset.meta.userData = asset.meta.userData || {};
                 fillUserData(importer.name, asset.meta.userData);
@@ -382,12 +381,8 @@ export class ImportTask extends Task {
                 if (result === false) {
                     asset.invalid = true;
                 } else {
-                    asset.invalid = false;
-                    // 资源本体导入完成，更新标记数据
-                    asset.imported = true;
+                    this.markImported(database, asset, importer);
                 }
-
-                database.dataManager.update(asset);
             } catch (error) {
                 if (database.options.level >= 1) {
                     console.error(`Importer exec failed: {asset[${asset.source}](${asset.uuid})}`);
