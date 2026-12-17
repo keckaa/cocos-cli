@@ -6,6 +6,7 @@ import { performance } from 'perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { makePrerequisiteImportsMod, makeTentativePrerequisiteImports, prerequisiteImportsModURL } from './prerequisite-imports';
 import { BuildLane } from './build-lane';
+import { PackModLo } from './pack-mod-lo';
 import { applyScriptDelete, applyScriptUpsert, relocateScriptModule, ScriptModuleRegistry } from './prerequisite-registry';
 import { editorBrowserslistQuery } from '@cocos/lib-programming/dist/utils';
 import { StatsQuery } from '@cocos/ccbuild';
@@ -15,7 +16,6 @@ import { Logger } from '@cocos/creator-programming-common/lib/logger';
 import { QuickPack } from '@cocos/creator-programming-quick-pack/lib/quick-pack';
 import { QuickPackLoaderContext } from '@cocos/creator-programming-quick-pack/lib/loader';
 import {
-    ModLo,
     MemoryModule,
     ModLoOptions,
     ImportMap,
@@ -173,7 +173,7 @@ export class PackerDriver {
                 browsersListTargets = incrementalRecord.config.previewTarget;
                 logger.debug(`Use specified preview browserslist target: ${browsersListTargets}`);
             }
-            const modLo = new ModLo({
+            const modLo = new PackModLo({
                 targets: browsersListTargets,
                 loose: incrementalRecord.config.loose,
                 guessCommonJsExports: incrementalRecord.config.guessCommonJsExports,
@@ -779,7 +779,7 @@ const OPTIMIZE_ENTRY_SOURCE_COMPILATION = false;
 class PackTarget {
     constructor(options: {
         name: string;
-        modLo: ModLo;
+        modLo: PackModLo;
         sourceMaps?: boolean | 'inline';
         quickPack: QuickPack;
         quickPackLoaderContext: QuickPackLoaderContext;
@@ -921,10 +921,10 @@ class PackTarget {
         await wrapToSetImmediateQueue(this, async () => {
             // setImmediate 间隙里可能刚发生脚本移动。链接开始前再对一次入口，不在 quickPack.build 进行中改源码。
             const buildEntries = this._collectBuildEntries();
-            buildResult = await this._quickPack.build(buildEntries, {
+            buildResult = await this._modLo.withResolutionCache(() => this._quickPack.build(buildEntries, {
                 retryResolutionOnUnchangedModule: this._firstBuild,
-                cleanResolution: cleanResolution,
-            });
+                cleanResolution,
+            }));
         });
 
         return buildResult;
@@ -1090,7 +1090,7 @@ class PackTarget {
     private _engineIndexMod: MemoryModule;
     private _entryMod: MemoryModule;
     private _entryModSource = '';
-    private _modLo: ModLo;
+    private _modLo: PackModLo;
     private _sourceMaps?: boolean | 'inline';
     private _quickPack: QuickPack;
     private _quickPackLoaderContext: QuickPackLoaderContext;
