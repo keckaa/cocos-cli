@@ -3,6 +3,7 @@ import ps from 'path';
 import fs from 'fs-extra';
 import { fileURLToPath, pathToFileURL, URL } from 'url';
 import { performance } from 'perf_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import { makePrerequisiteImportsMod, makeTentativePrerequisiteImports, prerequisiteImportsModURL } from './prerequisite-imports';
 import { BuildLane } from './build-lane';
 import { applyScriptDelete, applyScriptUpsert, relocateScriptModule, ScriptModuleRegistry } from './prerequisite-registry';
@@ -606,14 +607,16 @@ export class PackerDriver {
         let matched = false;
         try {
             const oldRecord: IncrementalRecord = await fs.readJson(recordFile);
-            matched = matchObject(record, oldRecord);
+            // Compare the persisted shape: VERSION omits unset fields such as importMap.
+            const current = JSON.stringify(record, undefined, 2);
+            matched = isDeepStrictEqual(JSON.parse(current), oldRecord);
             if (matched) {
                 logger.debug('Incremental file seems great.');
             } else {
                 logger.debug(
-                    '[PackerDriver] Options doesn\'t match.\n' +
-                    `Last: ${JSON.stringify(record, undefined, 2)}\n` +
-                    `Current: ${JSON.stringify(oldRecord, undefined, 2)}`,
+                    '[PackerDriver] Options do not match.\n' +
+                    `Last: ${JSON.stringify(oldRecord, undefined, 2)}\n` +
+                    `Current: ${current}`,
                 );
             }
         } catch (err) {
@@ -1110,23 +1113,4 @@ interface IncrementalRecord {
     config: {
         previewTarget?: string;
     } & SharedSettings;
-}
-
-function matchObject(lhs: unknown, rhs: unknown) {
-    return matchLhs(lhs, rhs);
-
-    function matchLhs(lhs: unknown, rhs: unknown): boolean {
-        if (Array.isArray(lhs)) {
-            return Array.isArray(rhs) && lhs.length === rhs.length &&
-                lhs.every((v, i) => matchLhs(v, rhs[i]));
-        } else if (typeof lhs === 'object' && lhs !== null) {
-            return typeof rhs === 'object'
-                && rhs !== null
-                && Object.keys(lhs).every((key) => matchLhs((lhs as any)[key], (rhs as any)[key]));
-        } else if (lhs === null) {
-            return rhs === null;
-        } else {
-            return lhs === rhs;
-        }
-    }
 }
