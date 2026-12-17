@@ -1,11 +1,9 @@
 'use strict';
 
-import ps from 'path';
-import fs from 'fs-extra';
+import { GlobalPaths } from '../../../global';
 import type { QuickPackLoader } from '@cocos/creator-programming-quick-pack/lib/loader';
 
 import { ImportMap } from '../../builder/@types/protected';
-import * as moduleSystem from '@cocos/module-system';
 
 /**
  * 异步迭代。有以下特点：
@@ -71,20 +69,12 @@ interface IEngineOptions {
 export class ProgrammingFacet {
     private _packerDriverUpdateCount = 0;
     private _asyncIteration: AsyncIterationConcurrency;
-    public static async create(
-        engine: IEngineOptions,
-        projectPath: string
-    ) {
-        const previewFacet = new ProgrammingFacet(
-            engine.root,
-            engine.distRoot, // engineDistRoot
-            projectPath
-        );
+    // Keep the public project argument for callers of the scripting API.
+    public static async create(engine: IEngineOptions, _projectPath: string) {
+        const previewFacet = new ProgrammingFacet(engine.root, engine.distRoot);
         await previewFacet._initialize();
         return previewFacet;
     }
-
-
 
     get engineRoot() {
         return this._engineRoot;
@@ -95,11 +85,11 @@ export class ProgrammingFacet {
     }
 
     get systemJsHomeDir() {
-        return this._systemJsHomeDir;
+        return GlobalPaths.previewSystemJsDir;
     }
 
     get systemJsIndexFile() {
-        return this._systemJsBundleFileName;
+        return 'system.js';
     }
 
     get engineImportMapURL() {
@@ -164,18 +154,9 @@ export class ProgrammingFacet {
 
     private _engineDistRoot: string;
 
-    private _systemJsHomeDir: string;
-
-    private _systemJsBundleFileName = 'system.js';
-
     private _quickPackLoader: QuickPackLoader | undefined;
 
-    private constructor(
-        engineRoot: string,
-        engineDistRoot: string,
-        projectRoot: string,
-    ) {
-        this._systemJsHomeDir = ps.join(projectRoot, 'temp', 'programming', 'preview', 'systemjs');
+    private constructor(engineRoot: string, engineDistRoot: string) {
         this._engineRoot = engineRoot;
         this._engineDistRoot = engineDistRoot;
         this._asyncIteration = new AsyncIterationConcurrency(async () => {
@@ -202,33 +183,7 @@ export class ProgrammingFacet {
 
         console.debug(`Preview import map: ${JSON.stringify(this._staticImportMap, undefined, 2)}`);
 
-        await this._buildSystemJs();
-
         await this._resetQuickPackLoader();
-    }
-
-    private async _buildSystemJs() {
-        const systemJsBundleOutFile = ps.join(this._systemJsHomeDir, this._systemJsBundleFileName);
-        await fs.ensureDir(ps.dirname(systemJsBundleOutFile));
-
-        // NOTE: The @cocos/rollup-plugin-typescript requires document.baseURI to resolve tslib in Node.js environment.
-        // In cocos-cli, web-adapter.js (loaded by initEngine) polyfills `document` but not `baseURI`.
-        // If `document` is defined, the rollup plugin enters a browser-only branch and fails if `baseURI` is missing.
-        // Use the cocos-cli package root (not process.cwd()) so tslib resolves correctly when
-        // the CLI is invoked from an arbitrary working directory.
-        if (typeof document !== 'undefined' && !document.baseURI) {
-            const { pathToFileURL } = require('url');
-            const cliRoot = ps.resolve(__dirname, '..', '..', '..', '..');
-            (document as any).baseURI = pathToFileURL(ps.join(cliRoot, 'index.js')).href;
-        }
-
-        await moduleSystem.build({
-            out: systemJsBundleOutFile,
-            minify: false,
-            sourceMap: true,
-            platform: 'web-mobile',
-            editor: true,
-        });
     }
 
     private async _resetQuickPackLoader() {

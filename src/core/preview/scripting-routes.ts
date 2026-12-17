@@ -609,6 +609,21 @@ export const scriptingRoutes = [
         },
     },
     {
+        url: /^\/scripting\/systemjs\/(system\.js(?:\.map)?|extras\/[\w.-]+\.js(?:\.map)?)$/,
+        async handler(req: Request, res: Response, next: NextFunction) {
+            const relPath = req.path.substring('/scripting/systemjs/'.length);
+            const resourcePath = relPath.startsWith('extras/')
+                ? join(GlobalPaths.workspace, 'node_modules', '@cocos', 'systemjs', 'dist', relPath)
+                : join(GlobalPaths.previewSystemJsDir, relPath);
+            if (await pathExists(resourcePath) && (await stat(resourcePath)).isFile()) {
+                res.sendFile(resourcePath);
+            } else {
+                console.warn(`[Preview Server] SystemJS resource not found: ${resourcePath}`);
+                next();
+            }
+        },
+    },
+    {
         url: /^\/scripting\//,
         async handler(req: Request, res: Response, next: NextFunction) {
             const relPath = req.path.substring('/scripting/'.length);
@@ -649,27 +664,6 @@ export const scriptingRoutes = [
                 res.sendFile(resourcePath);
             } else {
                 console.warn(`[Preview Server] Static resource not found: ${resourcePath}`);
-                next();
-            }
-        },
-    },
-    {
-        url: /^\/scripting\/systemjs/,
-        async handler(req: Request, res: Response, next: NextFunction) {
-            const { waitForProgrammingFacet } = await import('../scripting/programming/FacetInstance');
-            const facet = await waitForProgrammingFacet();
-            const relPath = req.path.substring('/scripting/systemjs'.length);
-            if (relPath.startsWith('/extras/')) {
-                const extraPath = join(GlobalPaths.workspace, 'node_modules', '@cocos', 'systemjs', 'dist', relPath);
-                if (await pathExists(extraPath) && (await stat(extraPath)).isFile()) {
-                    return res.sendFile(extraPath);
-                }
-            }
-            const resourcePath = join(facet.systemJsHomeDir, relPath);
-            if (await pathExists(resourcePath) && (await stat(resourcePath)).isFile()) {
-                res.sendFile(resourcePath);
-            } else {
-                console.warn(`[Preview Server] SystemJS resource not found: ${resourcePath}`);
                 next();
             }
         },

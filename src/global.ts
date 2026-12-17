@@ -21,6 +21,7 @@ function requireEnginePath(): string {
 let resolvedEngine: string | undefined;
 export const GlobalPaths = {
     staticDir: join(workspace, 'static'),
+    previewSystemJsDir: join(workspace, 'dist', 'preview', 'systemjs'),
     workspace,
     get enginePath() { return resolvedEngine ??= requireEnginePath(); },
 };

@@ -4,9 +4,11 @@ const mockGetGameConfig = jest.fn();
 const mockGetConfigPath = jest.fn();
 const mockPathExists = jest.fn();
 const mockReadJSON = jest.fn();
+const mockStat = jest.fn();
 const mockQueryAssetInfo = jest.fn();
 const mockScripting = {
     projectPath: '/project',
+    getPackerDriverLoaderContext: jest.fn(),
 };
 
 jest.mock('../../engine', () => ({
@@ -40,12 +42,17 @@ jest.mock('../../scripting', () => ({
 jest.mock('fs-extra', () => ({
     pathExists: mockPathExists,
     readJSON: mockReadJSON,
-    stat: jest.fn(),
+    stat: mockStat,
     readFile: jest.fn(),
 }));
 
+jest.mock('@cocos/module-system', () => ({ build: jest.fn() }));
+
+import { build } from '@cocos/module-system';
+import { ProgrammingFacet } from '../../scripting/programming/Facet';
 import { scriptingRoutes } from '../scripting-routes';
 import { join } from 'path';
+import { GlobalPaths } from '../../../global';
 
 describe('preview scripting routes', () => {
     beforeEach(() => {
@@ -62,6 +69,31 @@ describe('preview scripting routes', () => {
         mockGetConfigPath.mockResolvedValue('E:/project/settings/cocos.config.json');
         mockPathExists.mockResolvedValue(true);
         mockQueryAssetInfo.mockReturnValue(null);
+    });
+
+    it('shares the CLI loader across projects without building SystemJS during script initialization', async () => {
+        const engine = { root: 'engine', distRoot: 'editor', baseUrl: '/scripting/engine', features: [] };
+        for (const project of ['project A', '工程 B']) {
+            mockScripting.getPackerDriverLoaderContext.mockReturnValueOnce({ workspace: project });
+            const facet = await ProgrammingFacet.create(engine, project);
+            expect(facet.systemJsHomeDir).toBe(join(GlobalPaths.workspace, 'dist/preview/systemjs'));
+            expect(facet.systemJsIndexFile).toBe('system.js');
+            expect(facet.packImportMapURL).toBeDefined();
+        }
+        expect(build).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['system.js', 'dist/preview/systemjs/system.js'],
+        ['system.js.map', 'dist/preview/systemjs/system.js.map'],
+        ['extras/named-register.js', 'node_modules/@cocos/systemjs/dist/extras/named-register.js'],
+    ])('serves %s without initializing project scripts', async (file, target) => {
+        const path = '/scripting/systemjs/' + file;
+        const route = scriptingRoutes.find(({ url }) => url instanceof RegExp && url.test(path));
+        const res = { sendFile: jest.fn() };
+        mockStat.mockResolvedValueOnce({ isFile: () => true });
+        await route!.handler({ path } as any, res as any, jest.fn());
+        expect(res.sendFile).toHaveBeenCalledWith(join(GlobalPaths.workspace, target));
     });
 
     it('serves userland custom macro module from project temp programming output', async () => {

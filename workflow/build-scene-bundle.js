@@ -560,9 +560,19 @@ async function buildEditorExtends() {
     console.log('[Build] Successfully bundled editor-extends to', outputFile);
 }
 
+// Browser preview uses the same editor loader for every project.
+async function buildPreviewSystemJs() {
+    const { build } = require('@cocos/module-system');
+    const { GlobalPaths } = require('../dist/global');
+    const out = path.join(GlobalPaths.previewSystemJsDir, 'system.js');
+    await build({ out, minify: false, sourceMap: true, platform: 'web-mobile', editor: true });
+    console.log('[Build] Successfully bundled preview SystemJS to', out);
+}
+
 Promise.all([
     buildSceneBundle(),
     buildEditorExtends(),
+    buildPreviewSystemJs(),
 ]).catch(err => {
     console.error('Failed to bundle:', err);
     process.exit(1);

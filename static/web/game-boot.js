@@ -43,13 +43,8 @@ export default async function gameBoot() {
         }
     }
 
-    // Boot 门控：仅当预览 settings 就绪（后端已完成 asset 冷导入）时才加载引擎。
-    // settings.js 在 CLI 未就绪时返回 503 → window._CCSettings 不会被赋值（宿主页在加载本文件前已同步
-    // 注入 settings.js，故其缺失即代表后端未就绪，是可靠判据）。若此时仍继续 boot，loadEngine 会去动态
-    // import /scripting/systemjs/system.js 等在 asset 冷导入期尚未就绪或事件循环繁忙而拉取失败的资源，
-    // 概率性抛 "Failed to fetch dynamically imported module: .../system.js"。跳过后由上面注册的
-    // browser:reload 监听在服务端 settings 首次就绪时整页刷新自愈：届时 settings.js 返回 200、programming
-    // facet 早已就绪，system.js 必可用，正常 boot。
+    // 宿主页同步加载 settings.js。资源初始化期间可能收到 503，此时项目配置尚不可用。
+    // 保留已注册的 browser:reload 监听，等服务端就绪后刷新页面。
     if (window.__previewSettingsFailed || !window._CCSettings) {
         console.info('[Game Preview Warning] backend not ready (settings unavailable); skip boot, awaiting server-driven reload.');
         return;

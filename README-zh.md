@@ -62,6 +62,8 @@ Windows x64 和 macOS 12+（Intel、Apple Silicon）使用 Node.js 22、24、26 
 
    日常 `npm run build` 复用 `npm run compile`，包含 CLI、预览、平台资源和服务清单。默认 `npm install` 已执行该构建。仅在验证或发布类型包时另行执行 `npm run generate:dts:ci`。确认需要更新 API 快照时运行 `npm run generate:dts`，审查差异后再提交。
 
+   浏览器预览的 SystemJS 随 CLI 构建到 `dist/preview/systemjs`，各工程共享加载器，脚本和导入映射仍按工程生成。修改加载器依赖或构建参数后运行 `npm run build`，再重启服务。
+
 3. **更新**
 
    ```bash

@@ -146,14 +146,8 @@
          onerror（含 HTTP 503）→ 标记本页 boot 失败并上报，由服务端就绪后定向刷新自愈。 -->
     <script src="<%= settingsJs %>" onerror="window.__previewSettingsFailed=true; window.__notifyPreviewStuck && window.__notifyPreviewStuck();"></script>
     <script type="module">
-        // 仅当 settings.js 成功（后端就绪）时才 boot。settings.js 是 classic（parser-blocking）脚本，
-        // 先于本 deferred module 执行；若它 503（CLI 初始化未完成）会置 window.__previewSettingsFailed，
-        // 此时必须跳过 boot——否则 game-boot 会去动态 import /scripting/systemjs/system.js 等尚未就绪
-        // 或事件循环繁忙（asset 冷导入阻塞）而拉取失败的资源，概率性抛
-        // "Failed to fetch dynamically imported module: .../system.js"。
-        // 跳过 boot 后由 live-reload 在 settings 首次真正就绪时推送 browser:reload 整页刷新，届时
-        // settings.js 返回 200、programming facet 早已就绪（facet 在脚本初始化阶段创建，早于 settings
-        // 所需的资源冷导入完成），system.js 必可用，正常 boot。
+        // SystemJS 随 CLI 构建，但项目的 settings 和脚本映射仍需等待资源初始化。
+        // settings.js 加载失败时跳过本次启动，由 live-reload 在就绪后刷新页面。
         if (window.__previewSettingsFailed) {
             console.info('[Game Preview Warning] backend not ready (settings.js failed); skip boot, awaiting server-driven reload.');
         } else {

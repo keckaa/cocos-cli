@@ -10484,7 +10484,7 @@ export declare function prepareResources(options?: ISimulatorPrepareOptions): Pr
 export declare class ProgrammingFacet {
     private _packerDriverUpdateCount;
     private _asyncIteration;
-    static create(engine: IEngineOptions, projectPath: string): Promise<ProgrammingFacet>;
+    static create(engine: IEngineOptions, _projectPath: string): Promise<ProgrammingFacet>;
     get engineRoot(): string;
     get engineDistRoot(): string;
     get systemJsHomeDir(): string;
@@ -10507,13 +10507,10 @@ export declare class ProgrammingFacet {
     private _staticImportMap;
     private _engineRoot;
     private _engineDistRoot;
-    private _systemJsHomeDir;
-    private _systemJsBundleFileName;
     private _quickPackLoader;
     private constructor();
     private _getQuickPackLoader;
     private _initialize;
-    private _buildSystemJs;
     private _resetQuickPackLoader;
 }
 export declare namespace Project {
@@ -11152,7 +11149,7 @@ export declare interface PluginScriptInfo {
 export declare class ProgrammingFacet {
     private _packerDriverUpdateCount;
     private _asyncIteration;
-    static create(engine: IEngineOptions, projectPath: string): Promise<ProgrammingFacet>;
+    static create(engine: IEngineOptions, _projectPath: string): Promise<ProgrammingFacet>;
     get engineRoot(): string;
     get engineDistRoot(): string;
     get systemJsHomeDir(): string;
@@ -11175,13 +11172,10 @@ export declare class ProgrammingFacet {
     private _staticImportMap;
     private _engineRoot;
     private _engineDistRoot;
-    private _systemJsHomeDir;
-    private _systemJsBundleFileName;
     private _quickPackLoader;
     private constructor();
     private _getQuickPackLoader;
     private _initialize;
-    private _buildSystemJs;
     private _resetQuickPackLoader;
 }
 export declare interface SharedSettings {
