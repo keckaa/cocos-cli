@@ -140,15 +140,18 @@ describe('asset handler filesystem bridge', () => {
             await mkdir(join(root, '.creator'));
             await writeFile(file, bytes);
             await manager.init();
+            const handler = {
+                name: 'image', importer: { version: '1.0.0', import: async () => true },
+                userDataConfig: { default: { flipVertical: { default: true } } },
+            };
             manager.register('test', [{
                 name: 'image',
                 extensions: ['.png'],
-                load: async () => ({
-                    name: 'image', importer: { version: '1.0.0', import: async () => true },
-                    userDataConfig: { default: { flipVertical: { default: true } } },
-                }),
+                load: async () => handler,
             }], true);
-            await manager.activateRegisterAll();
+            // Concurrent imports can resolve to the same module export.
+            await Promise.all([manager.activateRegisterAll(), manager.activateRegisterAll()]);
+            expect(manager.importerUserDataDefaults.image).toEqual({ flipVertical: true });
             expect(mockSetDefaultUserData).toHaveBeenLastCalledWith('image', saved.image);
             expect(manager.importDefaults.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
 
@@ -162,6 +165,10 @@ describe('asset handler filesystem bridge', () => {
             expect(writtenPath).toBe(file);
             expect(JSON.parse(written.toString())).toEqual({ ...saved, image: { flipVertical: true, compressSettings } });
             expect(manager.importDefaults.sha256).toBe(createHash('sha256').update(written).digest('hex'));
+
+            await manager.updateDefaultUserData('image', 'flipVertical', false);
+            expect(mockSetDefaultUserData).toHaveBeenLastCalledWith('image', saved.image);
+            expect(manager.importerUserDataDefaults.image).toEqual({ flipVertical: true });
         } finally {
             await rm(root, { recursive: true, force: true });
         }

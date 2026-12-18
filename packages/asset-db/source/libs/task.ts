@@ -230,7 +230,7 @@ export class ImportTask extends Task {
                 asset.meta.ver = importer.version;
                 // 资源从未使用当前导入器导入过
                 asset.meta.userData = asset.meta.userData || {};
-                fillUserData(importer.name, asset.meta.userData);
+                fillUserData(importer.name, asset.meta.userData, database.options.defaultUserData);
 
                 asset.meta.importer = importer.name;
 
@@ -346,7 +346,7 @@ export class ImportTask extends Task {
                 asset.meta.ver = importer.version;
                 // 资源从未使用当前导入器导入过
                 asset.meta.userData = asset.meta.userData || {};
-                fillUserData(importer.name, asset.meta.userData);
+                fillUserData(importer.name, asset.meta.userData, database.options.defaultUserData);
 
                 asset.meta.importer = importer.name;
 

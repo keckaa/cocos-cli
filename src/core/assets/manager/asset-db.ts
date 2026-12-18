@@ -285,6 +285,10 @@ class AssetDBManager extends EventEmitter {
         info.flags = {
             reimportCheck: this.reimportCheck,
         };
+        if (info.name === 'internal') {
+            // 引擎内置资源由多个工程共享。保留引用，以便读取懒加载时注册的导入器默认值。
+            info.defaultUserData = this.assetHandlerManager.importerUserDataDefaults;
+        }
         const db = assetdb.create(info);
         this.assetDBMap[info.name] = db;
         db.importerManager.find = async (asset: IAsset) => {

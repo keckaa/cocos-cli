@@ -1,13 +1,13 @@
 'use strict';
 
-const defaultMeta = {};
+const defaultMeta: Record<string, Record<string, any>> = {};
 
 export function setDefaultUserData(name: string, userData: any) {
     defaultMeta[name] = userData;
 }
 
-export function fillUserData(name: string, userData: any) {
-    const defaultUserData = defaultMeta[name];
+export function fillUserData(name: string, userData: any, defaults = defaultMeta) {
+    const defaultUserData = defaults[name];
     if (!defaultUserData) {
         return;
     }

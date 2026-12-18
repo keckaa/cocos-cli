@@ -69,7 +69,7 @@ class AssetHandlerManager {
     // 用户配置里的 userData 缓存
     _userDataCache: Record<string, any> = {};
     // 导入器里注册的默认 userData 值， 注册后不可修改
-    _defaultUserData: Record<string, any> = {};
+    readonly importerUserDataDefaults: Record<string, Record<string, any>> = {};
     readonly importDefaults = { schemaVersion: 1, sha256: null as string | null };
     private defaultUserDataWrite = Promise.resolve();
 
@@ -158,6 +158,10 @@ class AssetHandlerManager {
         }
         try {
             const assetHandler: AssetHandler = await registerInfos.load();
+            // 并发懒加载可能返回同一个模块，避免把先完成注册的工程配置再次当作导入器默认值。
+            if (this.name2importer[name]) {
+                return this.name2importer[name];
+            }
             if (assetHandler) {
                 this.name2handler[name] = Object.assign(assetHandler, {
                     from: {
@@ -187,7 +191,7 @@ class AssetHandlerManager {
                     for (const key in assetHandler.userDataConfig.default) {
                         const item = assetHandler.userDataConfig.default[key];
                         if (item.default !== undefined && item.default !== null) {
-                            lodash.set(this._defaultUserData, `${name}.${key}`, item.default);
+                            lodash.set(this.importerUserDataDefaults, `${name}.${key}`, item.default);
                         }
                         if (Object.prototype.hasOwnProperty.call(this._userDataCache[name] ?? {}, key)) {
                             item.default = this._userDataCache[name][key];
@@ -195,7 +199,7 @@ class AssetHandlerManager {
                     }
                 }
                 const combineUserData = {
-                    ...this._defaultUserData[name],
+                    ...this.importerUserDataDefaults[name],
                     ...this._userDataCache[name],
                 };
                 setDefaultUserData(name, combineUserData);
@@ -702,7 +706,7 @@ class AssetHandlerManager {
             this._userDataCache = updated;
             this._updateDefaultUserDataToHandler(handler, key, value);
             setDefaultUserData(handler, {
-                ...(this._defaultUserData[handler] || {}),
+                ...(this.importerUserDataDefaults[handler] || {}),
                 ...updated[handler],
             });
             this.importDefaults.sha256 = createHash('sha256').update(bytes).digest('hex');

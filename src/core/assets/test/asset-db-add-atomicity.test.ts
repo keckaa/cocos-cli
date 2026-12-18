@@ -1,4 +1,5 @@
 import EventEmitter from 'events';
+import { tmpdir } from 'os';
 
 const mockCreate = jest.fn();
 const mockUpdateDatabases = jest.fn();
@@ -18,6 +19,7 @@ jest.mock('../manager/asset-handler', () => ({
     __esModule: true,
     default: {
         init: jest.fn(),
+        importerUserDataDefaults: {},
         findImporter: jest.fn(),
         getDefaultImporter: jest.fn(),
         compileEffect: jest.fn(),
@@ -75,6 +77,19 @@ jest.mock('../utils', () => ({
     decidePromiseState: jest.fn(),
     PROMISE_STATE: { PENDING: 'pending' },
 }));
+
+describe('AssetDB import defaults', () => {
+    it('isolates only the shared engine database, including before lazy importer registration', async () => {
+        jest.resetModules();
+        const manager = require('../manager/asset-db').default;
+        const { importerUserDataDefaults } = require('../manager/asset-handler').default;
+        for (const name of ['internal', 'assets', 'extension']) {
+            mockCreate.mockReturnValueOnce({ importerManager: {} });
+            await manager._createDB({ name, readonly: name !== 'assets', target: tmpdir(), library: tmpdir(), temp: tmpdir() });
+            expect(mockCreate.mock.calls.at(-1)![0].defaultUserData).toBe(name === 'internal' ? importerUserDataDefaults : undefined);
+        }
+    });
+});
 
 describe('AssetDB startup timing', () => {
     it('pairs worker timing when the database cache is missing', async () => {

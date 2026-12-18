@@ -118,6 +118,9 @@ export interface AssetDBOptions {
     // 是否只读，默认是 false
     readonly: boolean;
 
+    // 指定后只使用此表中的导入默认值，缺失的导入器不回退到全局配置。
+    defaultUserData?: Readonly<Record<string, Record<string, any>>>;
+
     flags?: {
         reimportCheck?: boolean;
     },

@@ -125,7 +125,7 @@ function resetAssetHandlerManager(): void {
     manager.type2handler = {};
     manager.name2importer = {};
     manager._userDataCache = {};
-    manager._defaultUserData = {};
+    manager.importerUserDataDefaults = {};
 }
 
 function addAssetHandler(handler: AssetHandler): void {
