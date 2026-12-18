@@ -109,3 +109,90 @@ test('source conflicts and staged cache edits abort without losing local work', 
     assert.equal(read('source'), 'local source');
     assert.equal(git(root, 'rev-parse', 'HEAD'), head);
 });
+
+function legacyFixture(t, oldCache = false) {
+    const f = fixture(t);
+    const { parent, root, git, upstream, write } = f;
+    const simulator = 'native/simulator/Release/SimulatorApp-Mac.app/Contents/Info.plist';
+    if (!oldCache) {
+        git(root, 'restore', 'bin/.cache');
+        git(root, 'pull', '--ff-only');
+    }
+    const base = git(root, 'rev-parse', 'HEAD');
+    write(root, simulator, 'simulator');
+    git(root, 'add', simulator);
+    git(root, 'commit', '-qm', 'old history');
+    const legacy = git(root, 'rev-parse', 'HEAD');
+    const history = require('./engine-history.json');
+    history[legacy] = base;
+    t.after(() => { delete history[legacy]; });
+    git(root, 'update-ref', 'refs/remotes/origin/main', legacy);
+    git(root, 'remote', 'set-url', 'origin', 'http://git.moonjoy.com/xygd/creator/engine.git');
+    git(root, 'config', 'url.' + upstream + '.insteadOf', 'https://github.com/keckaa/cocos-engine.git');
+    write(upstream, 'native/.gitignore', '/simulator/Release/SimulatorApp-Mac.app/\n');
+    git(upstream, 'add', 'native/.gitignore');
+    git(upstream, 'commit', '-qm', 'ignore simulator');
+    const target = git(upstream, 'rev-parse', 'HEAD');
+    return { ...f, base, simulator, legacy, target };
+}
+
+test('migrates offline origin once, keeping index, worktree, simulator and a linked checkout', async t => {
+    const { root, git, write, read, parent, legacy, target, simulator } = legacyFixture(t);
+    const other = join(parent, 'other');
+    git(root, 'worktree', 'add', '-q', '-b', 'other', other, 'origin/main');
+    write(root, 'source', 'staged');
+    git(root, 'add', 'source');
+    write(root, 'source', 'more edits');
+    write(root, 'editor/library/file', 'generated');
+    write(root, simulator, 'local');
+    const fetched = await pullGitRepository(root, { checkOnly: true });
+    assert.equal(fetched.legacy, legacy);
+    assert.equal(fetched.target, target);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), legacy);
+    assert.equal(git(root, 'remote'), 'origin');
+    await pullGitRepository(root, { fetched });
+    assert.equal(git(root, 'rev-parse', 'HEAD'), target);
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', '@{u}'), 'cocos-github/main');
+    assert.equal(git(root, 'rev-parse', 'refs/cocos-cli/legacy-main'), legacy);
+    assert.equal(git(other, 'rev-parse', '@{u}'), legacy);
+    assert.equal(git(other, 'rev-parse', 'HEAD'), legacy);
+    assert.equal(git(root, 'show', ':source'), 'staged');
+    assert.equal(read('source'), 'more edits');
+    assert.equal(read(simulator), 'local');
+    assert.equal(read('editor/library/file'), 'generated');
+    assert.equal((await pullGitRepository(root, { checkOnly: true })).pending, false);
+});
+
+test('old Manager plan and tracked caches migrate together without replacing debug files', async t => {
+    const { root, git, legacy, target, verify } = legacyFixture(t, true);
+    await pullGitRepository(root, { fetched: { root: fs.realpathSync(root), target: legacy, pending: false } });
+    assert.equal(git(root, 'rev-parse', 'HEAD'), target);
+    verify();
+});
+
+test('migration stops on staged simulator edits, conflicting files or unexpected commits', async t => {
+    const { root, git, write, simulator, legacy } = legacyFixture(t);
+    write(root, simulator, 'local');
+    git(root, 'add', simulator);
+    await assert.rejects(pullGitRepository(root, { checkOnly: true }), /暂存/);
+    assert.equal(git(root, 'show', ':' + simulator), 'local');
+    git(root, 'restore', '--staged', simulator);
+    write(root, 'native/.gitignore', 'local');
+    await assert.rejects(pullGitRepository(root), /read-tree/);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), legacy);
+    git(root, 'commit', '--allow-empty', '-qm', 'private change');
+    await assert.rejects(pullGitRepository(root), /未识别/);
+    assert.equal(git(root, 'remote'), 'origin');
+});
+
+test('resumes after interruption between index, main and upstream changes', async t => {
+    for (const moved of [false, true]) {
+        const { root, git, base, legacy, target, simulator, read } = legacyFixture(t);
+        git(root, 'update-ref', 'refs/cocos-cli/legacy-main', legacy);
+        git(root, 'read-tree', '-m', legacy, base);
+        if (moved) git(root, 'update-ref', 'refs/heads/main', base, legacy);
+        await pullGitRepository(root);
+        assert.equal(git(root, 'rev-parse', 'HEAD'), target);
+        assert.equal(read(simulator), 'simulator');
+    }
+});

@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+const { planMigration, switchHistory } = require('./engine-migration');
 const nodeAdapters = require('../packages/cc-module/node-adapters');
 
 const REQUIRED_ENGINE_VERSION = '3.8.8';
@@ -206,23 +207,24 @@ async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] }).trim();
     const caches = ['bin/.cache/dev', 'bin/.cache/logs'];
     console.log(`>> ${checkOnly ? '预检' : '更新'}引擎（仅快进）: ${root}`);
-    if (!fetched) git('fetch');
-    let target, head;
-    const update = () => {
-        target = git('rev-parse', '--verify', '@{upstream}^{commit}');
-        if (fetched && (fetched.root !== root || fetched.target !== target)) {
-            throw new ResolveEngineError('引擎更新目标已改变，请重新执行更新。');
-        }
-        head = git('rev-parse', 'HEAD');
+    if (fetched && fetched.root !== root) throw new ResolveEngineError('引擎目录已改变，请重新执行更新。');
+    const migration = planMigration(git, fetched);
+    if (!migration && !fetched) git('fetch');
+    const target = migration?.target ?? git('rev-parse', '--verify', '@{upstream}^{commit}');
+    if (fetched && !migration && fetched.target !== target) {
+        throw new ResolveEngineError('引擎更新目标已改变，请重新执行更新。');
+    }
+    const update = (preview) => {
+        const head = migration?.base ?? git('rev-parse', 'HEAD');
         if (head === target) return;
-        if (checkOnly && git('merge-base', 'HEAD', target) !== head) {
+        if (preview && !migration && git('merge-base', head, target) !== head) {
             throw new ResolveEngineError(`引擎无法快进，请先检查本地分支: ${root}`);
         }
         const merge = () => {
-            if (checkOnly) {
+            if (preview) {
                 // Refresh stat-only changes before Git checks the worktree.
                 git('update-index', '-q', '--refresh');
-                return git('read-tree', '--dry-run', '-m', '-u', 'HEAD', target);
+                return git('read-tree', '--dry-run', '-m', '-u', head, target);
             }
             return git('merge', '--quiet', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target);
         };
@@ -233,12 +235,12 @@ async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}
             !git('ls-tree', '--name-only', target, '--', 'bin/.gitignore')) return merge();
         const rules = git('show', target + ':bin/.gitignore').split(/\r?\n/);
         if (!rules.includes('/.cache/dev/') || !rules.includes('/.cache/logs/')) return merge();
-        git('merge-base', '--is-ancestor', 'HEAD', target);
+        git('merge-base', '--is-ancestor', head, target);
         if (git('diff', '--cached', '--name-only', '--', ...caches)) {
             throw new ResolveEngineError('引擎缓存存在已暂存的修改，请先处理暂存区。');
         }
         // The cache moves aside under the lock. Check only incoming source paths here.
-        if (checkOnly) {
+        if (preview) {
             const exclude = caches.map(dir => ':(exclude)' + dir);
             const incoming = new Set(git('diff', '--name-only', '--no-renames', '-z', head, target, '--', ...exclude).split('\0'));
             const local = git('diff', '--name-only', '--no-renames', '-z', head, '--', ...exclude);
@@ -268,12 +270,21 @@ async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}
         }
     };
     if (checkOnly) {
-        update();
-        return { root, target, pending: head !== target };
+        update(true);
+        return { root, target, pending: !!migration || git('rev-parse', 'HEAD') !== target, legacy: migration?.legacy };
     }
     const { withCompileLock } = require(fs.existsSync(path.join(__dirname, '../src/core/engine/compile-worker.js'))
         ? '../src/core/engine/compile-worker' : '../dist/core/engine/compile-worker');
-    await withCompileLock(root, path.join(root, caches[0]), update);
+    await withCompileLock(root, path.join(root, caches[0]), () => {
+        if (migration) {
+            const checked = planMigration(git, { legacy: migration.legacy, target });
+            update(true);
+            switchHistory(git, checked);
+        } else if (git('rev-parse', '--verify', '@{upstream}^{commit}') !== target) {
+            throw new ResolveEngineError('引擎更新目标已改变，请重新执行更新。');
+        }
+        update(false);
+    });
 }
 
 function pullEngineIfRepository(enginePath, pullGit = pullGitRepository) {
@@ -309,6 +320,7 @@ module.exports = {
     ResolveEngineError,
     resolveAndWrite,
     checkEngineUpdate,
+    supportsEngineMigration: true,
     pullGitRepository,
     resolveJavascriptEngine,
     creatorSelection,
