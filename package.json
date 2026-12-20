@@ -23,6 +23,7 @@
         "init": "node workflow/init.js",
         "init:ensure": "node workflow/init.js --ensure",
         "resolve-engine": "node workflow/resolve-engine.js",
+        "setup:engine": "node workflow/setup-engine.js",
         "clear": "node workflow/clear.js",
         "update:repos": "node workflow/update-repo.js",
         "test": "node workflow/test.js",

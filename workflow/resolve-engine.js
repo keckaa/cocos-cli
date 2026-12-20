@@ -1,6 +1,6 @@
 /**
  * 从本机 Cocos Creator 设置解析 3.8.8 JavaScript 引擎，写入 config.local.json 的 engine。
- * 原生目录由 CLI 取 JavaScript 引擎下的 native，这里只读 javascript。
+ * CLI 使用 JavaScript 引擎下的 native，单独核对 Creator 是否也选择了该原生引擎。
  * 版本常量与 src/engine-root.ts 的 REQUIRED_ENGINE_VERSION 保持一致。
  */
 const fs = require('fs');
@@ -55,7 +55,10 @@ function resolveCreatorInstall(homeDir) {
         throw new ResolveEngineError(`${editorJson} 有多条 ${REQUIRED_ENGINE_VERSION} 的 Creator3D：\n${dists}`);
     }
 
-    const unzipDist = matches[0].unzipDist;
+    const { unzipDist, state, progress } = matches[0];
+    if ((state && state !== 'success') || (progress && progress !== 'finish')) {
+        throw new ResolveEngineError(`请先在 Dashboard 完成 Creator ${REQUIRED_ENGINE_VERSION} 的安装。`);
+    }
     if (typeof unzipDist !== 'string' || unzipDist.trim() === '') {
         throw new ResolveEngineError(`${editorJson} 的 ${REQUIRED_ENGINE_VERSION} 缺少 unzipDist。`);
     }
@@ -79,28 +82,43 @@ function resolveBuiltinEngine(homeDir) {
     return path.join(resources, 'resources', '3d', 'engine');
 }
 
-function javascriptSelection(homeDir) {
-    const engineJson = path.join(homeDir, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json');
-    const data = readJson(engineJson);
-    const key = profileKey(REQUIRED_ENGINE_VERSION);
-    const javascript = data && data.engine && data.engine[key] && data.engine[key].javascript;
-    if (!javascript || typeof javascript !== 'object') {
-        throw new ResolveEngineError(`${engineJson} 没有 engine.${key}.javascript。`);
-    }
+const engineKey = profileKey(REQUIRED_ENGINE_VERSION);
 
-    if (javascript.builtin === false) {
-        const custom = javascript.custom;
-        if (typeof custom !== 'string' || custom.trim() === '') {
-            throw new ResolveEngineError(`${engineJson} 的 engine.${key}.javascript.custom 为空。`);
+function engineProfile(homeDir) {
+    return path.join(homeDir, '.CocosCreator', 'profiles', 'v2', 'packages', 'engine.json');
+}
+
+function requireObject(value, name) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new ResolveEngineError(`${name} 不是对象，未修改。`);
+    }
+    return value;
+}
+
+function javascriptSelection(homeDir, data = readJson(engineProfile(homeDir)), builtin) {
+    const file = engineProfile(homeDir);
+    requireObject(data, file);
+    const engines = data.engine === undefined ? {} : requireObject(data.engine, file);
+    const entry = engines[engineKey] === undefined ? {} : requireObject(engines[engineKey], file);
+    const native = entry.native === undefined ? {} : requireObject(entry.native, file);
+    const nativeBuiltin = native.builtin === undefined ? true : native.builtin;
+    if (typeof nativeBuiltin !== 'boolean') throw new ResolveEngineError(`${file} 的 native.builtin 无效。`);
+    // Creator defaults both switches to true, but an incomplete custom path is ambiguous.
+    if (entry.javascript === undefined && !builtin) {
+        throw new ResolveEngineError(`${file} 没有 engine.${engineKey}.javascript。`);
+    }
+    const js = entry.javascript === undefined ? {} : requireObject(entry.javascript, file);
+    if (js.builtin === false) {
+        if (typeof js.custom !== 'string' || !js.custom.trim()) {
+            throw new ResolveEngineError(`${file} 的 engine.${engineKey}.javascript.custom 为空。`);
         }
-        return { path: path.resolve(custom.trim()), builtin: false };
+        if (builtin && !path.isAbsolute(js.custom.trim())) throw new ResolveEngineError(`${file} 的引擎路径必须是绝对路径。`);
+        return { path: path.resolve(js.custom.trim()), builtin: false, nativeBuiltin };
     }
-
-    if (javascript.builtin === true) {
-        return { path: resolveBuiltinEngine(homeDir), builtin: true };
+    if (js.builtin === true || (builtin && js.builtin === undefined && !js.custom)) {
+        return { path: builtin || resolveBuiltinEngine(homeDir), builtin: true, nativeBuiltin };
     }
-
-    throw new ResolveEngineError(`${engineJson} 的 engine.${key}.javascript.builtin 无效。`);
+    throw new ResolveEngineError(`${file} 的 engine.${engineKey}.javascript.builtin 无效。`);
 }
 
 function resolveJavascriptEngine(homeDir) {
@@ -129,7 +147,8 @@ function assertEngineVersion(enginePath) {
 function creatorSelection(homeDir, root) {
     try {
         const selected = javascriptSelection(homeDir);
-        return { ...selected, matches: fs.existsSync(selected.path) && fs.realpathSync(selected.path) === root };
+        const javascriptMatches = fs.existsSync(selected.path) && fs.realpathSync(selected.path) === root;
+        return { ...selected, javascriptMatches, matches: javascriptMatches && selected.nativeBuiltin === selected.builtin };
     } catch (error) {
         return { error: error.message };
     }
@@ -146,16 +165,13 @@ function assertNodeAdapters(root, selected) {
     }
 }
 
+function readConfig(file) {
+    return fs.existsSync(file) ? requireObject(readJson(file), file) : {};
+}
+
 async function resolveAndWrite(homeDir, workspace, options = {}) {
     const configPath = path.join(workspace, 'config.local.json');
-    let config = {};
-    if (fs.existsSync(configPath)) {
-        const parsed = readJson(configPath);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new ResolveEngineError(`${configPath} 不是对象，未修改。`);
-        }
-        config = parsed;
-    }
+    const config = readConfig(configPath);
     // An automatic update must not replace a developer's CLI selection.
     let selected;
     const keep = options.preserveConfigured && typeof config.engine === 'string' && config.engine.trim();
@@ -163,7 +179,7 @@ async function resolveAndWrite(homeDir, workspace, options = {}) {
     if (keep) {
         const configured = assertEngineVersion(path.resolve(workspace, config.engine));
         selected = creatorSelection(homeDir, fs.realpathSync(configured));
-        if (!selected.matches) {
+        if (!selected.javascriptMatches) {
             assertNodeAdapters(configured, selected);
             console.warn(`保留 CLI 引擎 ${configured}，跳过拉取。Creator 设置: ${selected.path ?? selected.error}`);
             return config.engine;
@@ -202,9 +218,13 @@ async function checkEngineUpdate(homeDir, workspace) {
     return fetched;
 }
 
+function engineGit(root) {
+    return (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] }).trim();
+}
+
 async function pullGitRepository(enginePath, { checkOnly = false, fetched } = {}) {
     const root = fs.realpathSync(enginePath);
-    const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'] }).trim();
+    const git = engineGit(root);
     const caches = ['bin/.cache/dev', 'bin/.cache/logs'];
     console.log(`>> ${checkOnly ? '预检' : '更新'}引擎（仅快进）: ${root}`);
     if (fetched && fetched.root !== root) throw new ResolveEngineError('引擎目录已改变，请重新执行更新。');
@@ -318,6 +338,8 @@ if (require.main === module) {
 module.exports = {
     REQUIRED_ENGINE_VERSION,
     ResolveEngineError,
+    engineProfile, engineKey, readConfig, javascriptSelection, toConfigPath,
+    assertEngineVersion, assertNodeAdapters, isGitRepository, engineGit,
     resolveAndWrite,
     checkEngineUpdate,
     supportsEngineMigration: true,

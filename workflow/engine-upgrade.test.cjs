@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { join, relative } = require('node:path');
 const { checkEngineUpdate, pullGitRepository } = require('./resolve-engine');
 
 function fixture(t) {
@@ -195,4 +195,32 @@ test('resumes after interruption between index, main and upstream changes', asyn
         assert.equal(git(root, 'rev-parse', 'HEAD'), target);
         assert.equal(read(simulator), 'simulator');
     }
+});
+
+test('setup reuses the selected legacy checkout and migrates without contacting its offline origin', async t => {
+    const { setupEngine } = require('./setup-engine');
+    const { creatorPaths, creatorSelection } = require('./resolve-engine');
+    const { parent, root, git, write, legacy, target, verify } = legacyFixture(t, true);
+    const install = join(parent, 'Creator');
+    const { executable, resources } = creatorPaths(install);
+    write(parent, '.Cocos/profiles/editor.json', JSON.stringify({
+        editor: { Creator3D: [{ version: '3.8.8', unzipDist: install }] },
+    }));
+    write(parent, '.CocosCreator/profiles/v2/packages/engine.json', JSON.stringify({
+        engine: { 388: { javascript: { builtin: false, custom: root } } },
+    }));
+    write(install, relative(install, executable), 'creator');
+    write(resources, 'app.asar', 'app');
+    write(root, 'package.json', '{"version":"3.8.8"}');
+    for (const file of ['native/CMakeLists.txt', 'native/external/CMakeLists.txt',
+        'platforms/nodejs/builtin/index.js', 'platforms/nodejs/engine/index.js']) write(root, file, 'ok');
+    const fetched = await setupEngine(parent, parent, { checkOnly: true });
+    assert.equal(fetched.legacy, legacy);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), legacy);
+    const path = await setupEngine(parent, parent, { fetched, prepareEngine: async () => verify() });
+    assert.equal(path, fs.realpathSync(root));
+    assert.equal(creatorSelection(parent, path).matches, true);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), target);
+    assert.equal((await setupEngine(parent, parent, { checkOnly: true })).pending, false);
+    verify();
 });

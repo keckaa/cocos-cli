@@ -9,15 +9,19 @@ const remote = 'cocos-github';
 const tracking = 'refs/remotes/' + remote + '/main';
 const backup = 'refs/cocos-cli/legacy-main';
 
-function legacyMain(git) {
-    if (git('branch', '--show-current') !== 'main' ||
-        git('for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', 'refs/heads/main') !== 'origin refs/heads/main') return false;
-    const url = git('config', '--get', 'remote.origin.url');
-    return /^(?:https?:\/\/(?:[^/]*@)?|ssh:\/\/git@|git@)git\.moonjoy\.com[:/]xygd\/creator\/engine(?:\.git)?\/?$/.test(url);
+function mainSource(git) {
+    if (git('branch', '--show-current') !== 'main') return;
+    const upstream = git('for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', 'refs/heads/main');
+    const [name, ref] = upstream.split(' ');
+    if (!name || name === '.' || ref !== 'refs/heads/main') return;
+    const url = git('config', '--get', 'remote.' + name + '.url');
+    if (name === 'origin' && /^(?:https?:\/\/(?:[^/]*@)?|ssh:\/\/git@|git@)git\.moonjoy\.com[:/]xygd\/creator\/engine(?:\.git)?\/?$/.test(url)) return 'legacy';
+    const https = url.replace(/^(?:ssh:\/\/git@github\.com\/|git@github\.com:)/i, 'https://github.com/');
+    if (https.toLowerCase().replace(/(?:\.git)?\/?$/, '') === repository.slice(0, -4)) return 'github';
 }
 
 function planMigration(git, fetched) {
-    if (!legacyMain(git)) {
+    if (mainSource(git) !== 'legacy') {
         if (fetched?.legacy) throw new Error('引擎分支或上游已改变，请重新执行更新。');
         return;
     }
@@ -71,4 +75,4 @@ function switchHistory(git, { legacy, base }) {
     console.log('>> 引擎 main 已迁移至 GitHub，保留原目录、旧远端和本地文件');
 }
 
-module.exports = { planMigration, switchHistory };
+module.exports = { repository, mainSource, planMigration, switchHistory };

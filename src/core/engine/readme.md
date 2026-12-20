@@ -2,6 +2,19 @@
 
 CLI 运行、脚本服务和编译命令共用 CLI 根目录下的 `config.local.json` 的 `engine`。相对路径以该目录为基准。内置引擎使用随 Creator 安装的产物，编译命令只用于自定义引擎。
 
+## 安装团队自定义引擎
+
+在 Dashboard 完成 Creator 3.8.8 安装，并按 CLI 安装流程装好依赖。首次使用无需先打开编辑器。请先退出 Creator 并停止共用引擎的服务，在 cocos-cli 根目录执行 `npm run setup:engine`。该命令会更改当前用户所有 Creator 3.8.8 工程共用的 JavaScript 和原生引擎设置，重新打开编辑器后生效。
+
+默认下载到 cocos-cli 同级的 `cocos-engine-3.8.8` 目录。可用 `npm run setup:engine -- --directory "E:\Cocos Tools\cocos-engine-3.8.8"` 或 `npm run setup:engine -- --directory "/Volumes/Work/Cocos Tools/cocos-engine-3.8.8"` 指定引擎目录。已有配置优先，指定目录仅用于首次安装。
+
+- 已选择团队引擎时原地更新，旧仓库沿用历史迁移逻辑。已有其他自定义仓库、配置损坏或 CLI 和 Creator 自定义路径不一致时停止并提示，保留原配置。
+- 首次下载 [团队引擎](https://github.com/keckaa/cocos-engine) 的 `main` 分支。核对版本、Node 适配器及原生目录，通过原有的 Editor、Preview 和模块映射检查后才写入配置。编译失败可直接重试，已下载的目录会复用。
+- 只合并 `~/.CocosCreator/profiles/v2/packages/engine.json` 的 `engine.388` 和 CLI 的 `config.local.json` 的 `engine`。不写工程配置，不指定 Creator 内部的配置版本号。
+- `engine-check` 的 `creator.matches` 同时反映 JS 与原生引擎选择，`javascriptMatches` 单独反映 JS 路径。原有 `--if-selected` 仍按 JS 路径保护编译缓存。
+
+## 手动配置与本地调试
+
 1. 在 Dashboard 登记 Creator 3.8.8，准备好同版本自定义引擎及其依赖。
 2. 手动配置 `engine`，或运行 `npm run resolve-engine` 读取 Creator 设置。后者会获取 Git 上游更新，在共享编译锁内仅快进当前分支。
 3. 确认 Creator 没有同时编译该引擎，执行 `npm run compiler:engine`。命令本身不拉取源码。它调用 Creator 自带编译器，使用引擎默认模块配置，一次生成 `bin/.cache/dev/editor` 和 `preview`。CLI 通过 `cc/preload` 加载 Editor 产物。
