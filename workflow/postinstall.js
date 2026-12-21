@@ -15,7 +15,8 @@ async function prepareCli() {
         await utils.runCommand('node', ['./workflow/build-ts.js']);
     }
     const args = ['./workflow/download-tools.js'];
-    if (process.env.MINIMAL_DOWNLOAD_TOOLS) args.push('--minimal');
+    if (process.env.COCOS_CLI_TOOL_PROFILE === 'mcp') args.push('--mcp');
+    else if (process.env.MINIMAL_DOWNLOAD_TOOLS) args.push('--minimal');
     await utils.runCommand('node', args);
 }
 

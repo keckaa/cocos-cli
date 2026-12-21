@@ -30,7 +30,13 @@ node workflow/download-tools.js
   - Automatically clean temporary files
   - Detailed error information and statistics
 
-## Downloaded Tools
+## Download scope
+
+- A regular source installation or `npm run download-tools` prepares the full tool set by default.
+- Cocos MCP Manager sets `COCOS_CLI_TOOL_PROFILE=mcp` only during dependency installation. This passes `--mcp` to the downloader, equivalent to `npm run download-tools -- --mcp`. It skips Xiaomi, Quick Game and Huawei packaging tools, OpenSSL and Python 2.7 on Windows, and process-info on macOS. Existing extra tools and their manifest entries are preserved.
+- CI continues to use `--minimal` for the base tools. MCP also includes the debug keystore and, on Windows, `static/tools/unzip.exe/unzip.exe` for asset imports.
+
+## Full tool set
 
 ### Windows Platform Tools
 
@@ -46,7 +52,6 @@ node workflow/download-tools.js
 - LightFX - UV unwrapping tool
 - cmft - Cubemap tool
 - cmake - Build tool
-- windows-process-tree - Process tree tool
 
 ### macOS Platform Tools
 
@@ -72,6 +77,7 @@ node workflow/download-tools.js
 ```
 static/tools/
 ├── unzip.exe/
+│   └── unzip.exe
 ├── PVRTexTool_win32/
 ├── mali_win32/
 ├── libwebp_win32/
@@ -83,7 +89,6 @@ static/tools/
 ├── LightFX/
 ├── cmft/
 ├── cmake/
-├── windows-process-tree/
 ├── quickgame-toolkit/
 ├── huawei-rpk-tools/
 └── keystore/

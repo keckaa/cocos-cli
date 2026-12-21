@@ -13,6 +13,7 @@ const tools = {
             url: 'http://download.cocos.com/CocosSDK/tools/unzip.exe',
             dist: 'unzip.exe',
             entries: ['unzip.exe'],
+            mcp: true,
         },
         {
             url: 'http://download.cocos.com/CocosSDK/tools/PVRTexToolCLI_win32_20251028.zip',
@@ -158,22 +159,26 @@ const tools = {
             url: 'http://download.cocos.com/CocosSDK/tools/debug.keystore-201112.zip',
             dist: 'keystore',
             entries: ['debug.keystore'],
+            mcp: true,
         }
     ]
 };
 
 // 工具类
 class ToolDownloader {
-    constructor() {
+    constructor(args = process.argv.slice(2)) {
         this.scriptDir = __dirname;
         this.projectRoot = path.dirname(this.scriptDir);
         this.toolsDir = path.join(this.projectRoot, 'static', 'tools');
         this.tempDir = path.join(this.projectRoot, '.temp');
         this.platform = process.platform;
-        this.minimal = process.argv.includes('--minimal');
+        this.mcp = args.includes('--mcp');
+        this.minimal = args.includes('--minimal');
         this.manifestPath = path.join(this.toolsDir, 'manifest.json');
 
-        if (this.minimal) {
+        if (this.mcp) {
+            console.log('正在准备 MCP 工具，完整工具集可通过 npm run download-tools 补齐');
+        } else if (this.minimal) {
             console.log('🚀 正在以最小依赖模式 (minimal) 运行，仅下载测试必需工具...');
         }
 
@@ -460,8 +465,9 @@ class ToolDownloader {
         const commonTools = tools.common || [];
         let allTools = [...platformTools, ...commonTools];
 
-        if (this.minimal) {
-            allTools = allTools.filter(tool => tool.essential);
+        if (this.minimal || this.mcp) {
+            // MCP 在 CI 基础工具之外还需要 Windows 资源解压和 Android 调试签名。
+            allTools = allTools.filter(tool => tool.essential || (this.mcp && tool.mcp));
         }
 
         console.log(`📋 需要下载 ${allTools.length} 个工具文件\n`);

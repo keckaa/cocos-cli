@@ -30,7 +30,13 @@ node workflow/download-tools.js
   - 自动清理临时文件
   - 详细的错误信息和统计
 
-## 下载的工具
+## 下载范围
+
+- 直接执行 `npm run download-tools` 或普通源码安装默认准备完整工具集。
+- Cocos MCP 管理器仅在安装依赖时设置 `COCOS_CLI_TOOL_PROFILE=mcp`，由 postinstall 传入 `--mcp`。也可以执行 `npm run download-tools -- --mcp`。此模式跳过小米、快游戏和华为打包工具，以及 Windows 的 OpenSSL、Python 2.7 和 macOS 的 process-info。已安装的额外工具和下载记录会保留。
+- CI 原有的 `--minimal` 仅准备基础工具。MCP 在此基础上还保留调试密钥库和 Windows 资源导入用的 `static/tools/unzip.exe/unzip.exe`。
+
+## 完整工具集
 
 ### Windows 平台工具
 
@@ -46,7 +52,6 @@ node workflow/download-tools.js
 - LightFX - UV 展开工具
 - cmft - 立方体贴图工具
 - cmake - 构建工具
-- windows-process-tree - 进程树工具
 
 ### macOS 平台工具
 
@@ -72,6 +77,7 @@ node workflow/download-tools.js
 ```
 static/tools/
 ├── unzip.exe/
+│   └── unzip.exe
 ├── PVRTexTool_win32/
 ├── mali_win32/
 ├── libwebp_win32/
@@ -83,7 +89,6 @@ static/tools/
 ├── LightFX/
 ├── cmft/
 ├── cmake/
-├── windows-process-tree/
 ├── quickgame-toolkit/
 ├── huawei-rpk-tools/
 └── keystore/

@@ -86,6 +86,16 @@ test('only an explicit true defers the postinstall build', async () => {
     ]);
 });
 
+test('only the explicit MCP profile narrows Manager downloads, independently of build deferral', async () => {
+    const env = { COCOS_SKIP_POSTINSTALL_BUILD: 'true' };
+    assert.deepEqual((await runPostinstall(env)).at(-1).args, ['./workflow/download-tools.js']);
+    for (const extra of [{}, { MINIMAL_DOWNLOAD_TOOLS: 'true' }]) {
+        const calls = await runPostinstall({ ...env, ...extra, COCOS_CLI_TOOL_PROFILE: 'mcp' });
+        assert.deepEqual(scripts(calls), [...preparation, './workflow/download-tools.js']);
+        assert.deepEqual(calls.at(-1).args, ['./workflow/download-tools.js', '--mcp']);
+    }
+});
+
 test('even FORCE_UPDATE never compiles the engine and still honors minimal downloads', async () => {
     const calls = await runPostinstall({
         COCOS_SKIP_POSTINSTALL_BUILD: 'true', FORCE_UPDATE: 'true', MINIMAL_DOWNLOAD_TOOLS: 'true',

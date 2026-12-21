@@ -7,10 +7,10 @@ const { join } = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { ToolDownloader } = require('./download-tools');
 
-function fixture(t) {
+function fixture(t, args = []) {
     const root = fs.mkdtempSync(join(tmpdir(), "下载 ' & 空格-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const downloader = new ToolDownloader();
+    const downloader = new ToolDownloader(args);
     const toolsDir = join(root, 'tools');
     const tempDir = join(root, 'temp');
     const manifestPath = join(toolsDir, 'manifest.json');
@@ -26,6 +26,39 @@ function fixture(t) {
     };
     return { root, downloader, tool, run, target, fill, toolsDir, tempDir };
 }
+
+test('MCP adds import and signing tools to the CI set without pruning full installations', async t => {
+    for (const platform of ['win32', 'darwin']) {
+        const selected = async (...args) => {
+            const { downloader, toolsDir } = fixture(t, args);
+            downloader.platform = platform;
+            downloader.checkExtractTools = () => true;
+            const retained = 'quickgame-toolkit';
+            fs.mkdirSync(join(toolsDir, retained));
+            fs.writeFileSync(downloader.manifestPath, JSON.stringify({ [retained]: { url: 'previous' } }));
+            const names = [];
+            downloader.processTool = async tool => {
+                names.push(tool.dist);
+                downloader.recordTool(tool);
+                return { success: true };
+            };
+            await downloader.downloadTools();
+            if (args.includes('--mcp')) {
+                assert.ok(fs.existsSync(join(toolsDir, retained)));
+                assert.equal(downloader.loadManifestLocalFile()[retained].url, 'previous');
+            }
+            return names.sort();
+        };
+        const base = [`PVRTexTool_${platform}`, `mali_${platform}`, `libwebp_${platform}`,
+            'astc-encoder', 'lightmap-tools', 'LightFX', 'cmft', 'cmake'];
+        const mcp = [...base, 'keystore'];
+        if (platform === 'win32') mcp.push('unzip.exe');
+        const extra = platform === 'win32' ? ['openSSLWin64', 'Python27-win32'] : ['process-info'];
+        assert.deepEqual(await selected('--minimal'), base.sort());
+        assert.deepEqual(await selected('--mcp'), mcp.sort());
+        assert.deepEqual(await selected(), [...mcp, ...extra, 'xiaomi-pack-tools', 'quickgame-toolkit', 'huawei-rpk-tools'].sort());
+    }
+});
 
 test('missing and empty entries retry, complete legacy tools are adopted without downloading', async t => {
     const { downloader, run, target, fill, tool } = fixture(t);
