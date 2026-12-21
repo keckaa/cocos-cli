@@ -120,7 +120,7 @@ static/tools/
 
 ### Missing Extraction Tools
 
-- **Windows**: Ensure PowerShell is available
+- **Windows** uses the built-in `%SystemRoot%\System32\tar.exe` for ZIP extraction. PowerShell's `Expand-Archive` is used only when the system executable is absent. Extraction failures discard staged files and preserve the installed tool.
 - **macOS/Linux**: Install unzip tool
 
   ```bash

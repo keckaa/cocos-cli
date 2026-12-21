@@ -120,7 +120,7 @@ static/tools/
 
 ### 缺少解压工具
 
-- **Windows**: 确保 PowerShell 可用
+- **Windows** 使用系统自带的 `%SystemRoot%\System32\tar.exe` 解压 ZIP，无需单独安装。仅当系统缺少该程序时使用 PowerShell 的 `Expand-Archive`。解压失败会清理暂存文件，保留已有工具。
 - **macOS/Linux**: 安装 unzip 工具
 
   ```bash

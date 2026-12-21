@@ -172,6 +172,11 @@ class ToolDownloader {
         this.toolsDir = path.join(this.projectRoot, 'static', 'tools');
         this.tempDir = path.join(this.projectRoot, '.temp');
         this.platform = process.platform;
+        // 只用系统自带的 bsdtar，PATH 中的其他 tar 不一定支持 ZIP。
+        if (this.platform === 'win32' && process.env.SystemRoot) {
+            const tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe');
+            if (fs.existsSync(tar)) this.windowsTar = tar;
+        }
         this.mcp = args.includes('--mcp');
         this.minimal = args.includes('--minimal');
         this.manifestPath = path.join(this.toolsDir, 'manifest.json');
@@ -281,7 +286,10 @@ class ToolDownloader {
 
     async extractFile(zipPath, extractDir) {
         console.log(`📦 解压: ${path.basename(zipPath)}`);
-        if (this.platform === 'win32') {
+        if (this.windowsTar) {
+            // Expand-Archive 逐项处理大量小文件很慢。解压失败直接交给原有暂存清理流程。
+            await runFile(this.windowsTar, ['-xf', zipPath, '-C', extractDir]);
+        } else if (this.platform === 'win32') {
             await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
                 'Expand-Archive -LiteralPath $env:COCOS_ZIP -DestinationPath $env:COCOS_OUT -Force -ErrorAction Stop'],
                 { env: { ...process.env, COCOS_ZIP: zipPath, COCOS_OUT: extractDir } });
@@ -301,6 +309,7 @@ class ToolDownloader {
 
     // 检查解压工具是否可用
     checkExtractTools() {
+        if (this.windowsTar) return true;
         try {
             if (this.platform === 'win32') {
                 execSync('powershell -Command "Get-Command Expand-Archive"', { stdio: 'pipe' });
@@ -450,7 +459,7 @@ class ToolDownloader {
 
         // 检查解压工具
         if (!this.checkExtractTools()) {
-            console.error('❌ 缺少解压工具，请安装 unzip (macOS/Linux) 或确保 PowerShell 可用 (Windows)');
+            console.error('❌ 缺少解压工具，请安装 unzip (macOS/Linux) 或确保系统 tar.exe 或 PowerShell Expand-Archive 可用 (Windows)');
             throw new Error('缺少解压工具');
         }
 

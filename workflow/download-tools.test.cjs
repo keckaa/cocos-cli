@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { execFileSync } = require('node:child_process');
+const JSZip = require('jszip');
 const { ToolDownloader } = require('./download-tools');
 
 function fixture(t, args = []) {
@@ -108,21 +108,45 @@ test('a failed replacement retains the previous tool and URL, including an inter
     assert.deepEqual(fs.readdirSync(toolsDir), ['demo']);
 });
 
-test('real ZIP extraction supports spaces, quotes and Chinese paths', async t => {
-    const { root, downloader, run, target, fill } = fixture(t);
-    const source = join(root, 'source');
-    fill(source, 'valid');
-    downloader.downloadFile = async (_, file) => {
-        if (process.platform === 'win32') {
-            execFileSync('powershell.exe', ['-NoProfile', '-Command',
-                'Compress-Archive -Path tool.exe,lib -DestinationPath $env:ZIP_FILE -ErrorAction Stop'],
-            { cwd: source, env: { ...process.env, ZIP_FILE: file } });
-        } else {
-            execFileSync('zip', ['-qr', file, 'tool.exe', 'lib'], { cwd: source });
-        }
-    };
+async function verifyExtraction({ downloader, run, target }) {
+    const zip = new JSZip().file('tool.exe', 'valid').file('lib/data', 'valid');
+    const archive = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    downloader.downloadFile = async (_, file) => fs.writeFileSync(file, archive);
+    assert.equal(downloader.checkExtractTools(), true);
     assert.deepEqual(await run(), { success: true, skipped: false });
     assert.equal(fs.readFileSync(join(target, 'lib/data'), 'utf8'), 'valid');
+}
+
+test('real ZIP extraction supports spaces, quotes and Chinese paths', async t => {
+    const setup = fixture(t);
+    if (process.platform === 'win32' && fs.existsSync(join(process.env.SystemRoot, 'System32', 'tar.exe'))) {
+        // System tar must work even without PowerShell or a tar on PATH.
+        const previous = process.env.PATH;
+        t.after(() => { process.env.PATH = previous; });
+        process.env.PATH = setup.root;
+        assert.equal(setup.downloader.windowsTar, join(process.env.SystemRoot, 'System32', 'tar.exe'));
+    }
+    await verifyExtraction(setup);
+});
+
+test('Windows without system tar keeps using Expand-Archive', { skip: process.platform !== 'win32' }, async t => {
+    const setup = fixture(t);
+    setup.downloader.windowsTar = undefined;
+    await verifyExtraction(setup);
+});
+
+test('a corrupt ZIP leaves the installed tool and manifest intact', async t => {
+    const { downloader, run, fill, target, toolsDir, tempDir, tool } = fixture(t);
+    fill(target, 'old');
+    downloader.recordTool({ ...tool, url: 'previous' });
+    downloader.downloadFile = async (_, file) => fs.writeFileSync(file, 'invalid zip');
+    const result = await run();
+    assert.equal(result.success, false);
+    if (downloader.windowsTar) assert.match(result.error, /tar\.exe/i);
+    assert.equal(fs.readFileSync(join(target, 'tool.exe'), 'utf8'), 'old');
+    assert.equal(downloader.manifest.demo.url, 'previous');
+    assert.deepEqual(fs.readdirSync(toolsDir), ['demo']);
+    assert.deepEqual(fs.readdirSync(tempDir), []);
 });
 
 test('a truncated HTTP response fails and does not leave a reusable partial file', async t => {
