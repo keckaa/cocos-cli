@@ -23,14 +23,13 @@ function profileKey(version) {
     return version.replace(/\./g, '');
 }
 
-function readJson(filePath) {
-    if (!fs.existsSync(filePath)) {
-        throw new ResolveEngineError(`${filePath} 不存在。`);
-    }
+function readJson(filePath, missingHint = '') {
     try {
         return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    } catch {
-        throw new ResolveEngineError(`无法解析 ${filePath}`);
+    } catch (error) {
+        if (error.code === 'ENOENT') throw new ResolveEngineError(`${missingHint}${filePath} 不存在。`);
+        if (error instanceof SyntaxError) throw new ResolveEngineError(`无法解析 ${filePath}`);
+        throw error;
     }
 }
 
@@ -40,15 +39,16 @@ function toConfigPath(enginePath) {
 
 function resolveCreatorInstall(homeDir) {
     const editorJson = path.join(homeDir, '.Cocos', 'profiles', 'editor.json');
-    const data = readJson(editorJson);
+    const hint = `请在 Dashboard 确认已安装 Creator ${REQUIRED_ENGINE_VERSION} 后重试。`;
+    const data = readJson(editorJson, hint);
     const list = data && data.editor && data.editor.Creator3D;
     if (!Array.isArray(list)) {
-        throw new ResolveEngineError(`${editorJson} 没有 editor.Creator3D。`);
+        throw new ResolveEngineError(`${hint}${editorJson} 没有 editor.Creator3D。`);
     }
 
     const matches = list.filter((item) => item && item.version === REQUIRED_ENGINE_VERSION);
     if (matches.length === 0) {
-        throw new ResolveEngineError(`${editorJson} 没有 version 为 ${REQUIRED_ENGINE_VERSION} 的 Creator3D。`);
+        throw new ResolveEngineError(`${hint}${editorJson} 没有 version 为 ${REQUIRED_ENGINE_VERSION} 的 Creator3D。`);
     }
     if (matches.length > 1) {
         const dists = matches.map((item) => item.unzipDist || '(空)').join('\n');

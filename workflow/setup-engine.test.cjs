@@ -47,6 +47,23 @@ function fixture(t) {
     return { run, git, home, workspace, upstream, dest, config, profile, install, editor, read, write };
 }
 
+test('仅在缺少 Creator 安装记录时提示 Dashboard，不把解析错误或重复记录当作未安装', async t => {
+    const { run, editor, install, write, profile, config, dest } = fixture(t);
+    fs.unlinkSync(editor);
+    const check = () => run({ checkOnly: true });
+    const hint = /Dashboard.*Creator 3\.8\.8.*重试/;
+    await assert.rejects(check(), hint);
+    for (const data of [{}, { editor: { Creator3D: [{ ...install, version: '3.8.7' }] } }]) {
+        write(editor, data);
+        await assert.rejects(check(), hint);
+    }
+    write(editor, '{');
+    await assert.rejects(check(), /^ResolveEngineError: 无法解析/);
+    write(editor, { editor: { Creator3D: [install, install] } });
+    await assert.rejects(check(), error => error.message.includes('有多条') && !hint.test(error.message));
+    for (const file of [profile, config, dest]) assert.ok(!fs.existsSync(file));
+});
+
 test('首次安装复用克隆流程，预检无写入，准备成功后才切换引擎，重复运行不重写配置', async t => {
     const { run, home, dest, config, profile, read, write } = fixture(t);
     const fetched = await run({ checkOnly: true });
