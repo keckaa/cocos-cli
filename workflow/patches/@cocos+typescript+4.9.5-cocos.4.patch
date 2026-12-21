@@ -1,0 +1,13 @@
+diff --git a/node_modules/@cocos/typescript/lib/typescript.js b/node_modules/@cocos/typescript/lib/typescript.js
+--- a/node_modules/@cocos/typescript/lib/typescript.js
++++ b/node_modules/@cocos/typescript/lib/typescript.js
+@@ -126577,4 +126577,9 @@
+         function close() {
++            // A queued rebuild would recreate the file watchers after close().
++            if (timerToUpdateProgram !== undefined) {
++                host.clearTimeout(timerToUpdateProgram);
++                timerToUpdateProgram = undefined;
++            }
+             clearInvalidateResolutionsOfFailedLookupLocations();
+             resolutionCache.clear();
+             ts.clearMap(sourceFilesCache, function (value) {

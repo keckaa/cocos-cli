@@ -24,6 +24,7 @@ async function runPostinstall(env = {}, development = true) {
         };
         throw new Error(`Unexpected dependency: ${name}`);
     };
+    requireMock.resolve = require.resolve;
     const execute = vm.runInNewContext(wrap(source), {
         process: { env, stdin: {}, stdout: {} },
         console: { log: message => { if (message.includes('所有模块构建完成')) complete(); } },
@@ -41,10 +42,34 @@ function scripts(calls) {
 }
 
 const preparation = [
+    './workflow/patches',
     './workflow/native-bindings.js',
     './workflow/build-cc-module.js',
     './workflow/generate-i18n-types.js',
 ];
+
+test('closing the SystemJS TypeScript watch cancels a pending source update', () => {
+    const ts = require('@cocos/typescript');
+    const source = path.resolve(__dirname, '../src/global.ts');
+    const host = ts.createWatchCompilerHost([source], {
+        noEmit: true, noLib: true, noResolve: true, types: [],
+    }, ts.sys, undefined, () => {}, () => {});
+
+    // Deliver the change just before Rollup closes the program, without relying on OS timing.
+    let change;
+    host.watchFile = (file, callback) => {
+        if (path.normalize(file) === source) change = () => callback(file, ts.FileWatcherEventKind.Changed);
+        return { close() {} };
+    };
+    const pending = new Set();
+    host.setTimeout = callback => { pending.add(callback); return callback; };
+    host.clearTimeout = callback => pending.delete(callback);
+    const program = ts.createWatchProgram(host);
+    change();
+    assert.equal(pending.size, 1);
+    program.close();
+    assert.equal(pending.size, 0);
+});
 
 test('normal local installation still builds the CLI and downloads tools', async () => {
     assert.deepEqual(scripts(await runPostinstall()), [
