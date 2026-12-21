@@ -12,7 +12,7 @@ import { HTTP_STATUS } from '../api/base/schema-base';
 import { BuilderHook } from './hooks/builder.hook';
 import type { HttpStatusCode } from '../api/base/schema-base';
 import stripAnsi from 'strip-ansi';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { ignoreOverride, parseAnyDef, zodToJsonSchema } from 'zod-to-json-schema';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { assetManager } from '../core/assets';
 import { assetImportPreserveMetaCapability } from '../core/assets/manager/asset-import-meta';
@@ -430,6 +430,15 @@ export class McpMiddleware {
         return zodToJsonSchema(zodObj, {
             target: 'jsonSchema7',
             $refStrategy: 'none',
+            // 无 $ref 时，递归回到祖先就沿用转换器的 any 表示，避免每次列出工具都告警。
+            // 同级字段复用同一类型仍需完整展开。
+            override: (_def, refs, seen, forceResolution) => {
+                if (seen && !forceResolution && seen.path.length < refs.currentPath.length
+                    && seen.path.every((part, index) => part === refs.currentPath[index])) {
+                    return parseAnyDef(refs);
+                }
+                return ignoreOverride;
+            },
         }) as any;
     }
 }

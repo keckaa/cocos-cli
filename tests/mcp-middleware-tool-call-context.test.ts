@@ -53,6 +53,8 @@ jest.mock('../src/core/assets', () => ({
     },
 }));
 
+import { z } from 'zod';
+import { SchemaAssetInfo } from '../src/api/assets/schema';
 import { McpMiddleware } from '../src/mcp/mcp.middleware';
 import {
     getCurrentToolCallContext,
@@ -106,6 +108,28 @@ describe('McpMiddleware tool-call context integration', () => {
     afterEach(() => {
         debugSpy.mockRestore();
         errorSpy.mockRestore();
+    });
+
+    it('lists recursive assets without warnings or $ref and expands reused sibling schemas', async () => {
+        const server = mockMcpServerConstructor.mock.results[0].value.server;
+        const listTools = server.setRequestHandler.mock.calls[0][1];
+        const meta = mockToolRegistry.get('context-probe').meta;
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            meta.paramSchemas = [{ name: 'asset', index: 0, schema: SchemaAssetInfo }];
+            meta.returnSchema = z.object({ first: SchemaAssetInfo, second: SchemaAssetInfo });
+            const { tools: [tool] } = await listTools();
+            expect(warn).not.toHaveBeenCalled();
+            expect(JSON.stringify(tool)).not.toContain('"$ref"');
+            const asset = tool.inputSchema.properties.asset;
+            expect(asset.properties.subAssets.additionalProperties).toEqual({});
+            expect(asset.properties.meta.properties.subMetas.additionalProperties).toEqual({});
+            expect(tool.outputSchema.properties.result.properties).toEqual({ first: asset, second: asset });
+        } finally {
+            warn.mockRestore();
+            meta.paramSchemas = [];
+            delete meta.returnSchema;
+        }
     });
 
     it('covers the target method async lifecycle without logging request headers', async () => {
