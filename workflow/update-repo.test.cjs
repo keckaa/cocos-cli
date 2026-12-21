@@ -108,3 +108,48 @@ test('interrupted nested checkout cannot inherit a parent HEAD or be reset', asy
     await assert.rejects(clone(), /有效提交/);
     assert.equal(fs.readFileSync(path.join(dist, 'local'), 'utf8'), 'keep');
 });
+
+test('init:ensure retries only publication on Windows and never overwrites a concurrent checkout', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), '依赖 安装-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const repo = path.join(root, 'source');
+    const dist = path.join(root, 'external');
+    execFileSync('git', ['init', '-q', repo]);
+    fs.writeFileSync(path.join(repo, 'CMakeLists.txt'), 'fixture');
+    execFileSync('git', ['add', '.'], { cwd: repo });
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+        'commit', '-qm', 'fixture'], { cwd: repo });
+    const updater = new UpdateRepo();
+    const clone = () => updater.cloneRepository('external', { repo, dist }, { missingOnly: true });
+    const rename = fs.renameSync;
+    const attempts = [];
+    const conflict = t.mock.method(fs, 'renameSync', (from, to) => {
+        attempts.push(from);
+        fs.mkdirSync(to);
+        fs.writeFileSync(path.join(to, 'local'), 'keep');
+        throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    });
+    await assert.rejects(clone(), /external.*目标目录已存在/);
+    assert.equal(attempts.length, 1);
+    assert.equal(fs.readFileSync(path.join(dist, 'local'), 'utf8'), 'keep');
+    assert.ok(!fs.existsSync(attempts[0]));
+    conflict.mock.restore();
+    fs.rmSync(dist, { recursive: true });
+    attempts.length = 0;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+        attempts.push(from);
+        if (attempts.length === 1) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+        rename(from, to);
+    });
+    if (process.platform === 'win32') {
+        assert.equal(await clone(), true);
+        assert.equal(attempts.length, 2);
+        assert.equal(attempts[0], attempts[1]);
+        assert.equal(fs.readFileSync(path.join(dist, 'CMakeLists.txt'), 'utf8'), 'fixture');
+        assert.equal(await clone(), true);
+        assert.equal(attempts.length, 2);
+    } else {
+        await assert.rejects(clone(), /external.*EPERM/);
+        assert.equal(attempts.length, 1);
+    }
+});

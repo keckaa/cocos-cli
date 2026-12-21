@@ -2,6 +2,29 @@ const fs = require('fs');
 const path = require('path');
 const { execSync, spawnSync } = require('child_process');
 const { runCommand } = require('./utils');
+const { setTimeout: delay } = require('node:timers/promises');
+
+// Git has exited. A Windows reader can still deny renaming the directory
+// while it holds a file open. Retry the rename, never the clone.
+async function publishCheckout(key, staging, targetDir) {
+    for (let wait = 100; ; wait *= 2) {
+        try {
+            fs.renameSync(staging, targetDir);
+            return;
+        } catch (error) {
+            if (fs.existsSync(targetDir)) {
+                throw new Error(`构建依赖 ${key} 已下载，但目标目录已存在，保留原目录: ${targetDir}`, { cause: error });
+            }
+            const busy = ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+            if (process.platform !== 'win32' || !busy || wait > 1600) {
+                const hint = busy ? '请检查目录权限和文件占用情况后重试。' : '';
+                throw new Error(`构建依赖 ${key} 已下载，但目录重命名失败 (${error.code})。${hint}${error.message}`, { cause: error });
+            }
+            if (wait === 100) console.log(`构建依赖 ${key} 已下载，正在重试目录重命名…`);
+            await delay(wait);
+        }
+    }
+}
 
 /**
  * 下载引擎工作流
@@ -191,6 +214,7 @@ class UpdateRepo {
         // Publish a new checkout only once Git has finished writing its worktree.
         const staging = missingOnly && !fs.existsSync(targetDir)
             ? fs.mkdtempSync(path.join(parentDir, '.clone-')) : undefined;
+        let cloned = false;
         try {
             // 克隆仓库
             console.log(`开始克隆仓库: ${key}`);
@@ -200,12 +224,21 @@ class UpdateRepo {
             else if (tag) args.push('-b', tag, '--depth', '1');
             // 用户目录可能含空格或 shell 元字符，Git 直接接收完整的路径参数。
             await runCommand('git', [...args, '--', repo, staging || targetDir], { shell: false });
-            if (staging) fs.renameSync(staging, targetDir);
+            cloned = true;
+            if (staging) await publishCheckout(key, staging, targetDir);
 
             console.log(`仓库 ${key} 克隆完成`);
             return true;
         } catch (error) {
-            if (staging) fs.rmSync(staging, { recursive: true, force: true });
+            if (staging) {
+                try {
+                    fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 });
+                } catch (cleanup) {
+                    console.warn(`临时目录清理失败: ${cleanup.message}`);
+                }
+                // Keep local publication errors distinct from Git download failures.
+                if (cloned) throw error;
+            }
             console.error(`克隆仓库 ${key} 失败:`, error.message);
             return false;
         }
